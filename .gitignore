@@ -1,0 +1,54 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# File riservati
+/Chiave per compilare RegiaMusiceAttozero
+*.keystore
+*.jks
+.env
+.env.*
+
+# Pacchetti e backup
+/release/
+/_file zip e apk/
+*.apk
+*.aab
+*.zip
+/app_old.tsx
+/AndroidManifest(ok).xml
+
+# Cronologia dello sviluppo
+/migrated_prompt_history/
+/prompt history*.doc
+/regia_history.json
+
+# Documentazione locale
+/_Manuale/
+
+# File di lavoro
+/App_new.tsx
+
+# Output compilazione Android
+/android/app/debug/

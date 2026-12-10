@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <title>Manuale Regia Musiche Attozero</title>
+    <style>
+        body { font-family: 'Segoe UI', Arial, sans-serif; background-color: #0d1117; color: #c9d1d9; line-height: 1.6; padding: 40px; }
+        .container { max-width: 900px; margin: 0 auto; background: #161b22; padding: 40px; border-radius: 12px; border: 1px solid #30363d; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }
+        h1 { color: #58a6ff; border-bottom: 2px solid #30363d; padding-bottom: 10px; font-size: 2.5em; }
+        h2 { color: #58a6ff; margin-top: 30px; font-size: 1.8em; display: flex; align-items: center; }
+        .version { background: #1f6feb; color: white; padding: 4px 10px; border-radius: 20px; font-size: 0.4em; margin-left: 15px; vertical-align: middle; }
+        .badge-live { background-color: #107c41; color: white; padding: 4px 12px; border-radius: 6px; font-weight: bold; font-size: 0.9em; }
+        .badge-edit { background-color: #d87c17; color: white; padding: 4px 12px; border-radius: 6px; font-weight: bold; font-size: 0.9em; }
+        .alert-box { background-color: rgba(216, 124, 23, 0.1); border-left: 4px solid #d87c17; padding: 15px; border-radius: 4px; margin: 20px 0; }
+        .alert-title { font-weight: bold; color: #d87c17; margin-bottom: 5px; }
+        
+        /* Simulazione Interfaccia Grafica */
+        .mockup-screen { background: #090d13; border: 1px solid #30363d; border-radius: 8px; padding: 15px; margin: 25px 0; font-family: monospace; }
+        .mockup-header { display: flex; justify-content: space-between; border-bottom: 1px solid #21262d; padding-bottom: 10px; margin-bottom: 15px; }
+        .waveform { height: 60px; background: linear-gradient(90deg, transparent 20%, #58a6ff 20%, #58a6ff 22%, transparent 22%, transparent 40%, #58a6ff 40%, #58a6ff 45%, transparent 45%); background-size: 15px 100%; border-radius: 4px; position: relative; margin-bottom: 15px; }
+        .waveform-cursor { position: absolute; left: 35%; top: 0; bottom: 0; width: 2px; background: #ffffff; box-shadow: 0 0 8px #fff; }
+        .track-list { display: flex; flex-direction: column; gap: 8px; }
+        .track-item { background: #161b22; border: 1px solid #30363d; padding: 10px; border-radius: 6px; display: flex; justify-content: space-between; align-items: center; }
+        .track-item.active { border-color: #d87c17; background: rgba(216, 124, 23, 0.05); }
+        .btn-play { background: #1f6feb; border: none; color: white; padding: 8px 20px; border-radius: 20px; font-weight: bold; cursor: pointer; }
+        
+        table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+        th, td { border: 1px solid #30363d; padding: 12px; text-align: left; }
+        th { background-color: #1f242c; color: #58a6ff; }
+        tr:nth-child(even) { background-color: #12161f; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div style="text-align: center; margin-bottom: 5px;">
+        <span style="font-size: 5em;">🎧</span>
+    </div>
+    <h1 style="text-align: center; border: none; margin-bottom: 5px;">Regia Musiche Attozero</h1>
+    <p style="text-align: center; color: #8b949e; font-size: 1.2em; margin-top: 0;">
+        Manuale Operativo di Regia Tecnica <span class="version" style="font-size: 0.6em; margin-left: 5px;">v3.1.2</span>
+    </p>
+    
+    <hr style="border: 0; border-top: 1px solid #30363d; margin: 30px 0;">
+
+    <h2>1. Introduzione e Filosofia del Software</h2>
+    <p>Il software è specificamente sviluppato per risolvere le criticità della gestione audio negli <strong>spettacoli teatrali amatoriali</strong>. A differenza dei comuni player musicali, Attozero permette di blindare la sequenza dello show per evitare errori fatali durante il live, gestendo separatamente le musiche di scena dagli effetti ambientali.</p>
+    
+    <h3>Struttura dei Contenuti Audio:</h3>
+    <ul>
+        <li><strong>Brani Musicali (Scaletta):</strong> Tracce che seguono l'andamento del copione. Al termine di una traccia, il sistema carica automaticamente la successiva in modalità <em>"In attesa"</em>.</li>
+        <li><strong>Effetti Sonori (SFX):</strong> Suoni estemporanei (es. squilli di telefono, spari, passi) che possono essere lanciati in qualsiasi momento, si sovrappongono alle musiche e sono riproducibili più volte contemporaneamente.</li>
+    </ul>
+
+    <h2>2. L'Interfaccia Principale (I 6 Pannelli)</h2>
+    <p>La schermata principale è ottimizzata per mantenere tutto sotto controllo senza sotto-menu nascosti. Sotto è rappresentata una simulazione del layout grafico:</p>
+
+    <!-- SIMULAZIONE GRAFICA DEI PANNELLI -->
+    <div class="mockup-screen">
+        <div class="mockup-header">
+            <div><span class="badge-edit">EDITING TRACCIA</span> <span style="color: #8b949e; margin-left: 10px;">per_manuale.txt</span></div>
+            <div style="color: #58a6ff;">● MASTER (1)</div>
+        </div>
+        
+        <div class="waveform">
+            <div class="waveform-cursor"></div>
+            <span style="position: absolute; right: 10px; bottom: 5px; background: rgba(0,0,0,0.6); padding: 2px 6px; border-radius: 3px; font-size: 0.8em; color: #8b949e;">0:04.08</span>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
+            <div class="track-list">
+                <div style="font-weight: bold; color: #8b949e; margin-bottom: 2px;">SCALETTA BRANI</div>
+                <div class="track-item">
+                    <span>1. M1- O più? (0:54)</span>
+                    <span style="color: #8b949e;">🎚️ ✂️</span>
+                </div>
+                <div class="track-item active">
+                    <span style="color: #d87c17;">2. M2- Prologo (0:18)</span>
+                    <span>🎚️ ✂️ 💨 📄</span>
+                </div>
+                <div style="text-align: center; color: #8b949e; font-size: 0.8em; border-top: 1px dashed #30363d; padding-top: 5px;">--- ATTO II ---</div>
+                <div class="track-item">
+                    <span>3. M3- Ex Prologo (1:04)</span>
+                    <span style="color: #8b949e;">✂️</span>
+                </div>
+            </div>
+            
+            <div>
+                <div style="font-weight: bold; color: #8b949e; margin-bottom: 10px;">EFFETTI RAPIDI (SFX)</div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                    <div style="background: #21262d; border: 1px solid #30363d; padding: 12px; border-radius: 6px; text-align: center;">
+                        <span style="color: #58a6ff; font-weight: bold;">1</span><br><small>sciacquone</small>
+                    </div>
+                    <div style="background: #161b22; border: 1px dashed #30363d; padding: 12px; border-radius: 6px; text-align: center; color: #8b949e;">
+                        <span>+ ADD SFX</span>
+                    </div>
+                    <div style="background: #21262d; border: 1px solid #30363d; padding: 12px; border-radius: 6px; text-align: center;">
+                        <span style="color: #58a6ff; font-weight: bold;">3</span><br><small>Chiavi</small>
+                    </div>
+                    <div style="background: #161b22; border: 1px dashed #30363d; padding: 12px; border-radius: 6px; text-align: center; color: #8b949e;">
+                        <span>+ ADD SFX</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <div style="margin-top: 20px; background: #161b22; border: 1px solid #30363d; padding: 12px; border-radius: 6px; text-align: center; display: flex; justify-content: space-between; align-items: center;">
+            <div style="color: #d87c17; font-weight: bold;">M2- prologo <span style="color: #8b949e; font-weight: normal;">In attesa</span></div>
+            <div>
+                <button class="btn-play">▶ PLAY</button>
+                <button style="background: #21262d; border: 1px solid #30363d; color: #ff7b72; padding: 8px 15px; border-radius: 20px; margin-left: 5px; font-weight: bold;">💨 FADE</button>
+            </div>
+            <div style="color: #8b949e;">Vol: 100%</div>
+        </div>
+    </div>
+
+    <h3>Descrizione Funzionale dei Pannelli:</h3>
+    <table>
+        <thead>
+            <tr>
+                <th>Pannello</th>
+                <th>Nome del Blocco</th>
+                <th>Cosa fa operativamente</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>A</strong></td>
+                <td>Menu Principale</td>
+                <td>Gestisce il caricamento delle playlist (.txt) e lo switch fondamentale tra la modalità organizzativa (Editing) e quella di spettacolo (Live).</td>
+            </tr>
+            <tr>
+                <td><strong>B</strong></td>
+                <td>Lista Brani Musicali</td>
+                <td>Mostra la coda delle tracce. In modalità Live blocca la selezione casuale per impedire salti di traccia involontari del fonico.</td>
+            </tr>
+            <tr>
+                <td><strong>C</strong></td>
+                <td>Controllo Esecuzione</td>
+                <td>Ospita i grandi tasti fisici per lo show (Play/Pausa, Stop immediato, e il tasto Fade programmabile in secondi).</td>
+            </tr>
+            <tr>
+                <td><strong>D</strong></td>
+                <td>Effetti Sonori (SFX)</td>
+                <td>Griglia di lancio istantaneo mappata anche sul tastierino numerico della tastiera per risposte immediate ai movimenti degli attori.</td>
+            </tr>
+            <tr>
+                <td><strong>E</strong></td>
+                <td>Editor Traccia</td>
+                <td>Il banco di taglio: permette di impostare matematicamente l'inizio (Mark-in) e la fine (Mark-out) della musica senza deteriorare il file originale.</td>
+            </tr>
+            <tr>
+                <td><strong>F</strong></td>
+                <td>Waveform Monitor</td>
+Mostra graficamente l'avanzamento d'onda. La timeline cambia colore negli ultimi secondi (Giallo a -10s, Rosso a -5s) come avviso visivo.
+⚠️ NOTA OPERATIVA PER IL FONICO:
+Il passaggio dalla modalità Editing alla modalità Live non resetta la posizione del brano corrente. Questo ti permette di fare modifiche al volo durante le prove generali e riprendere lo show esattamente da dove eri rimasto
