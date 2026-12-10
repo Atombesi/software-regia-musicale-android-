@@ -1,97 +1,36 @@
 
-import { useState, useCallback, useMemo } from 'react';
+import { useState, useCallback, useMemo, useRef } from 'react';
 import { Song, SfxItem } from '../types';
-import { formatPathForSaving } from '../utils/platformUtils';
+import { isAndroidPlatform } from '../utils/platformUtils';
+import { ATZ_SLOT_COUNT, serializeAtz, type AtzScript } from '../utils/atzFormat';
 import { Directory } from '@capacitor/filesystem';
-
-// Helper function to generate content string consistently
-const generateContentString = (songs: Song[], sfxItems: SfxItem[], scriptFilePath?: string | null) => {
-    let content = "";
-    let notesSection = "";
-
-    if (scriptFilePath) {
-        content += `SCRIPT_PATH;${scriptFilePath}\n`;
-    }
-
-    songs.forEach((s, index) => {
-        if (s.type === 'separator') {
-            // New Format for Separator: SEPARATOR;Title
-            content += `SEPARATOR;${s.title}\n`;
-        } else {
-            let path = s.path || s.originalFileName || s.url;
-            path = formatPathForSaving(path);
-            
-            // Rounding to 2 decimal places for cleaner files
-            const start = (s.trimStart || 0).toFixed(2);
-            const end = (s.trimEnd || 0).toFixed(2);
-            const gain = (s.customGain !== undefined ? s.customGain : 1.0).toFixed(2);
-            
-            // FADE LOGIC: If hasFadeOut is true, store the Duration (e.g. "5.0"). If false, store "0".
-            // Legacy compat: "1" used to mean ON. Now we use float.
-            const fade = s.hasFadeOut ? (s.fadeOutDuration || 5).toFixed(1) : '0';
-            
-            // Handle Notes: If note exists, put a pointer [NOTE_N] in the CSV and append text at bottom
-            let noteField = "";
-            if (s.note && s.note.trim().length > 0) {
-                const notePointer = `[NOTE_${index}]`;
-                noteField = notePointer;
-                
-                // Append to notes section
-                notesSection += `\n${notePointer}\n${s.note}\n`;
-            }
-
-            content += `${s.title};${path};${start};${end};${fade};${gain};${noteField}\n`;
-        }
-    });
-
-    sfxItems.forEach((sfx, idx) => {
-        if (sfx && sfx.url) {
-           let path = sfx.path || sfx.originalFileName || sfx.url;
-           path = formatPathForSaving(path);
-           
-           const start = (sfx.trimStart || 0).toFixed(2);
-           const end = (sfx.trimEnd || 0).toFixed(2);
-           const gain = (sfx.customGain !== undefined ? sfx.customGain : 1.0).toFixed(2);
-           
-           // Same Fade Logic for SFX
-           const fade = sfx.hasFadeOut ? (sfx.fadeOutDuration || 5).toFixed(1) : '0';
-           
-           content += `SFX;${idx};${sfx.label};${path};${start};${end};${fade};${gain}\n`;
-        }
-    });
-
-    // Append Notes Section at the end of file
-    if (notesSection) {
-        content += notesSection;
-    }
-
-    return content;
-};
 
 export const usePlaylistManager = () => {
     // --- STATE ---
     const [songs, setSongs] = useState<Song[]>([]);
-    const [sfxItems, setSfxItems] = useState<SfxItem[]>(new Array(9).fill(undefined));
+    const [sfxItems, setSfxItems] = useState<SfxItem[]>(new Array(ATZ_SLOT_COUNT).fill(undefined));
     const [currentIndex, setCurrentIndex] = useState(0);
     const [playedSongIds, setPlayedSongIds] = useState<Set<string>>(new Set());
     
     // File metadata
-    const [sourceFileName, setSourceFileName] = useState<string>("playlist.txt");
+    const [sourceFileName, setSourceFileName] = useState<string>("playlist.ATZ");
     const [sourceFilePath, setSourceFilePath] = useState<string | null>(null);
     const [sourceDirectory, setSourceDirectory] = useState<Directory | undefined>(undefined);
     const [isPlaylistLoaded, setIsPlaylistLoaded] = useState(false);
-    const [scriptFilePath, setScriptFilePath] = useState<string | null>(null);
+    const [script, setScript] = useState<AtzScript | null>(null);
+    const loadRevision = useRef(0);
+    const getLoadRevision = useCallback(() => loadRevision.current, []);
 
     // Dirty state tracking (Snapshot of the file on disk)
     const [savedContentSnapshot, setSavedContentSnapshot] = useState<string>("");
 
     // Calculate current content string on every change
     const currentContent = useMemo(() => {
-        return generateContentString(songs, sfxItems, scriptFilePath);
-    }, [songs, sfxItems, scriptFilePath]);
+        return serializeAtz(songs, sfxItems, script, isAndroidPlatform());
+    }, [songs, sfxItems, script]);
 
     // Derived state: True if current state differs from the saved snapshot
-    const hasUnsavedChanges = currentContent !== savedContentSnapshot;
+    const hasUnsavedChanges = isPlaylistLoaded && currentContent !== savedContentSnapshot;
 
     // --- ACTIONS ---
 
@@ -102,10 +41,12 @@ export const usePlaylistManager = () => {
         path?: string, 
         directory?: Directory,
         fromDisk: boolean = true, // If true, updates the saved snapshot (reset dirty state)
-        scriptPath?: string | null
+        loadedScript?: AtzScript | null
     ) => {
+        if (fromDisk) loadRevision.current += 1;
         setSongs(newSongs);
-        setSfxItems(newSfx);
+        const slots = Array.from({ length: ATZ_SLOT_COUNT }, (_, index) => newSfx[index]);
+        setSfxItems(slots);
         
         // Find first actual song (skip separators at start if any)
         let firstIndex = 0;
@@ -116,22 +57,23 @@ export const usePlaylistManager = () => {
         
         setPlayedSongIds(new Set());
         
-        if (fileName) setSourceFileName(fileName);
-        if (path) setSourceFilePath(path);
-        if (directory) setSourceDirectory(directory);
-        if (scriptPath !== undefined) setScriptFilePath(scriptPath);
+        setSourceFileName(fileName || "playlist.ATZ");
+        setSourceFilePath(path || null);
+        setSourceDirectory(directory);
+        const nextScript = loadedScript ?? null;
+        setScript(nextScript);
         
         if (fromDisk) {
-            setSavedContentSnapshot(generateContentString(newSongs, newSfx, scriptPath !== undefined ? scriptPath : scriptFilePath));
+            setSavedContentSnapshot(serializeAtz(newSongs, slots, nextScript, isAndroidPlatform()));
         }
 
 
         setIsPlaylistLoaded(true);
-    }, [scriptFilePath]);
+    }, []);
 
-    const markAsSaved = useCallback(() => {
-        setSavedContentSnapshot(generateContentString(songs, sfxItems, scriptFilePath));
-    }, [songs, sfxItems, scriptFilePath]);
+    const markAsSaved = useCallback((content: string = currentContent) => {
+        setSavedContentSnapshot(content);
+    }, [currentContent]);
 
     const resetShow = useCallback(() => {
         setPlayedSongIds(new Set());
@@ -251,15 +193,20 @@ export const usePlaylistManager = () => {
     }, [songs]);
 
     // --- FILE GENERATION ---
-    const generatePlaylistContent = useCallback(() => {
-        return generateContentString(songs, sfxItems, scriptFilePath);
-    }, [songs, sfxItems, scriptFilePath]);
+    const generatePlaylistContent = useCallback((scriptOverride: AtzScript | null = script) => {
+        return serializeAtz(songs, sfxItems, scriptOverride, isAndroidPlatform());
+    }, [songs, sfxItems, script]);
 
     const clearPlaylist = useCallback(() => {
+        loadRevision.current += 1;
         setSongs([]);
+        setSfxItems(new Array(ATZ_SLOT_COUNT).fill(undefined));
+        setSourceFileName("playlist.ATZ");
+        setSourceFilePath(null);
+        setSourceDirectory(undefined);
         setSavedContentSnapshot(""); 
         setIsPlaylistLoaded(false);
-        setScriptFilePath(null);
+        setScript(null);
     }, []);
 
     return {
@@ -273,10 +220,11 @@ export const usePlaylistManager = () => {
             sourceDirectory,
             isPlaylistLoaded,
             hasUnsavedChanges, // Expose dirty state
-            scriptFilePath
+            script
         },
         actions: {
             loadPlaylist,
+            getLoadRevision,
             addSong,
             updateSong,
             deleteSong,
@@ -293,7 +241,7 @@ export const usePlaylistManager = () => {
             setSourceFileName, 
             setSourceFilePath,
             setSourceDirectory,
-            setScriptFilePath,
+            setScript,
             markAsSaved // Expose save action
         }
     };

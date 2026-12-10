@@ -4,6 +4,11 @@ import { cleanAndroidPath } from './platformUtils';
 
 export const ASSETS_FOLDER = 'RegiaMusiche_Assets';
 
+export function androidPlaylistLocation(path: string, directory = Directory.ExternalStorage) {
+    // The explorer may return a path on removable storage. Keep it absolute.
+    return /^(file:\/\/|\/)/i.test(path) ? { path } : { path, directory };
+}
+
 /**
  * Gestisce la scrittura su Android.
  * FIX: Usa cleanAndroidPath per garantire percorsi relativi e previene duplicazione nome file.

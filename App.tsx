@@ -25,8 +25,9 @@ import { usePlaylistManager } from './hooks/usePlaylistManager';
 import { useShowLogger } from './hooks/useShowLogger'; 
 import { useRemoteSync } from './hooks/useRemoteSync'; 
 import { writeTextFile, readTextFile, addPlaylistToHistory, saveDownloadedAssetUniversal } from './utils/filesystemUtils'; 
-import { EstraiName, EstraiPath } from './utils/windowsFileUtils'; 
-import { checkLocalAsset, ASSETS_FOLDER } from './utils/androidFileUtils';
+import { ATZ_PATH_KIND, assertSupportedAtzPaths, atzCurrentSavePath, fileReference, parseAtz, type AtzScript, type ParsedAtz } from './utils/atzFormat';
+import { EstraiName, EstraiPath, windowsPlaylistPath } from './utils/windowsFileUtils';
+import { androidPlaylistLocation, checkLocalAsset, ASSETS_FOLDER } from './utils/androidFileUtils';
 import { AppGlobals } from './globals'; 
 
 // --- IMPORT MODALS ---
@@ -281,7 +282,7 @@ const App: React.FC = () => {
   const [renameModal, setRenameModal] = useState<{isOpen: boolean, index: number, name: string, type?: 'song'|'sfx'}>({isOpen: false, index: -1, name: '', type: 'song'});
 
   const [logContent, setLogContent] = useState(""); 
-  const [pendingSaveContent, setPendingSaveContent] = useState<string | null>(null);
+  const playlistWriteQueue = useRef<Promise<void>>(Promise.resolve());
   
   // STATE: Store remote master path for download
   const [remoteMasterPath, setRemoteMasterPath] = useState<string | undefined>(undefined);
@@ -439,11 +440,59 @@ const App: React.FC = () => {
       });
   };
 
+  const playlistDestinationExists = async (fullPath: string, directory?: Directory) => {
+      if (!isAndroid) {
+          return (await window.electronAPI?.exists(windowsPlaylistPath(fullPath))) ?? false;
+      }
+      try {
+          await Filesystem.stat(androidPlaylistLocation(fullPath, directory));
+          return true;
+      } catch (error) {
+          if ((error as { code?: string }).code === 'OS-PLUG-FILE-0008') return false;
+          throw error;
+      }
+  };
+
+  const writePlaylist = (fullPath: string, content: string, directory?: Directory, legacySource?: string) => {
+      const revision = playlistActions.getLoadRevision();
+      const fileName = EstraiName(fullPath);
+      const write = playlistWriteQueue.current.then(async () => {
+          if (revision !== playlistActions.getLoadRevision()) throw new Error('La scaletta attiva \u00e8 cambiata.');
+          parseAtz(content, isAndroid);
+          if (legacySource && legacySource !== fullPath && await playlistDestinationExists(fullPath, directory)) {
+              throw new Error(t.overwrite_playlist_message.replace('{path}', fullPath));
+          }
+          if (isAndroid) {
+              await Filesystem.writeFile({
+                  ...androidPlaylistLocation(fullPath, directory), data: content, encoding: Encoding.UTF8
+              });
+          } else if (window.electronAPI) {
+              await window.electronAPI.writeFile(windowsPlaylistPath(fullPath), content);
+          } else {
+              await writeTextFile(fullPath, fileName, content, directory);
+          }
+          if (revision !== playlistActions.getLoadRevision()) return;
+          playlistActions.setSourceFileName(fileName);
+          playlistActions.setSourceFilePath(fullPath);
+          playlistActions.setSourceDirectory(directory);
+          playlistActions.markAsSaved(content);
+          AppGlobals.Fullname = fullPath;
+          AppGlobals.Playlistpath = EstraiPath(fullPath);
+          if (AppGlobals.Playlistpath && !AppGlobals.Playlistpath.endsWith('/')) AppGlobals.Playlistpath += '/';
+          AppGlobals.Playlistfilename = fileName;
+          AppGlobals.PlaylistLog = AppGlobals.Playlistpath + 'Log_' + fileName;
+          await addPlaylistToHistory(fileName, fullPath);
+      });
+      playlistWriteQueue.current = write.catch(() => {});
+      return write;
+  };
+
   const handleSaveScript = async (html: string, pos: {x: number, y: number}, size: {width: number, height: number}, isAutoSave: boolean = false) => {
       const isRealWeb = Capacitor.getPlatform() === 'web' && !isElectron();
       const baseName = removeExtension(AppGlobals.Playlistfilename || "unnamed");
       const fileName = `${baseName}_copione.html`;
       
+      const revision = playlistActions.getLoadRevision();
       let fullPathForPlaylist = "";
 
       if (isRealWeb) {
@@ -466,9 +515,8 @@ const App: React.FC = () => {
                    const p = playlistState.sourceFilePath ? playlistState.sourceFilePath.substring(0, playlistState.sourceFilePath.lastIndexOf('/')) : '';
                    const fullPath = p ? `${p}/${fileName}` : fileName;
                    await Filesystem.writeFile({
-                       path: fullPath,
+                       ...androidPlaylistLocation(fullPath, dir),
                        data: html,
-                       directory: dir,
                        encoding: Encoding.UTF8
                    });
                    if (!isAutoSave) setSaveSuccessModal({ isOpen: true, location: `Android: ${fullPath}`, fileName });
@@ -492,21 +540,20 @@ const App: React.FC = () => {
            }
       }
 
-      // 1) Update playlist's internal state
-      const savedScriptState = `${fullPathForPlaylist};${Math.round(size.width)};${Math.round(size.height)};${Math.round(pos.x)};${Math.round(pos.y)}`;
-      playlistActions.setScriptFilePath(savedScriptState);
+      if (revision !== playlistActions.getLoadRevision()) return;
+      const script: AtzScript = {
+          file: fileReference(fullPathForPlaylist, isAndroid),
+          window: { width: Math.round(size.width), height: Math.round(size.height), x: Math.round(pos.x), y: Math.round(pos.y) }
+      };
+      playlistActions.setScript(script);
 
-      // 2) Write playlist to disk immediately
-      if (playlistState.sourceFilePath) {
-          const content = playlistActions.generatePlaylistContent();
+      const source = playlistState.sourceFilePath;
+      if (source && (isAndroid || isElectron())) {
           try {
-              if (isAndroid) {
-                  await writeTextFile(playlistState.sourceFilePath, playlistState.sourceFileName || "playlist.txt", content, playlistState.sourceDirectory);
-              } else if (isElectron() && window.electronAPI) {
-                  await window.electronAPI.writeFile(playlistState.sourceFilePath, content);
-              }
-          } catch(e) {
-              console.error("Autosave of playlist failed:", e);
+              await writePlaylist(atzCurrentSavePath(source), playlistActions.generatePlaylistContent(script), playlistState.sourceDirectory, source);
+          } catch (error) {
+              console.error("Autosave of playlist failed:", error);
+              if (!isAutoSave) alert("Errore salvataggio scaletta: " + (error as Error).message);
           }
       }
   };
@@ -723,17 +770,10 @@ const App: React.FC = () => {
               }));
           }
       } else if (cmd.type === 'SAVE_PLAYLIST') {
-          const content = playlistActions.generatePlaylistContent();
           const path = playlistState.sourceFilePath;
-          const name = playlistState.sourceFileName;
-          const dir = playlistState.sourceDirectory;
-          if (path && name) {
-               writeTextFile(path, name, content, dir)
-                   .then(async () => {
-                       await addPlaylistToHistory(name, path);
-                       playlistActions.markAsSaved(); // Reset dirty state on remote save
-                   })
-                   .catch(e => console.error("Silent save failed", e));
+          if (path) {
+              writePlaylist(atzCurrentSavePath(path), playlistActions.generatePlaylistContent(), playlistState.sourceDirectory, path)
+                  .catch(error => console.error("Silent save failed", error));
           }
       }
   }, [performPlay, performPause, performStop, performNext, performPrev, performManualFade, performSfxPlay, performVolumeChange, playlistActions, logEvent, performReset, playlistState.sourceFilePath, playlistState.sourceFileName, playlistState.sourceDirectory, playlistState.sfxItems]);
@@ -1179,9 +1219,10 @@ const App: React.FC = () => {
              remappedSongs || playlistState.songs, 
              remappedSfx || playlistState.sfxItems, 
              "Remote Playlist (Local)", 
-             undefined, 
-             undefined, 
-             true
+             playlistState.sourceFilePath ?? undefined,
+             playlistState.sourceDirectory,
+             true,
+             playlistState.script
          );
          // Keep app in presentation mode
          setAppMode('presentation');
@@ -1379,7 +1420,7 @@ const App: React.FC = () => {
       fileName?: string, 
       path?: string, 
       directory?: Directory, 
-      scriptPath?: string | null,
+      script?: AtzScript | null,
       fromDisk: boolean = true
   ) => {
     audioControls.hardReset();
@@ -1407,16 +1448,23 @@ const App: React.FC = () => {
         AppGlobals.Playlistpath = "";
     }
     AppGlobals.PlaylistLog = AppGlobals.Playlistpath + "Log_" + AppGlobals.Playlistfilename;
-    playlistActions.loadPlaylist(newSongs, newSfx, fileName, path, directory, fromDisk, scriptPath);
+    playlistActions.loadPlaylist(newSongs, newSfx, fileName, path, directory, fromDisk, script);
+    const revision = playlistActions.getLoadRevision();
     if (remoteSync.role === 'master' && remoteSync.clientCount > 0) {
         remoteSync.sendPlaylist(newSongs, newSfx, path || undefined);
     }
     checkLogFileExistence();
 
-    if (scriptPath && fromDisk) {
-        const actualPath = scriptPath.split(';')[0];
+    const scriptChanged = script?.file.path !== playlistState.script?.file.path;
+    if (script && (fromDisk || scriptChanged)) {
+        const actualPath = script.file.path;
         const sFileName = extractFileName(actualPath);
-        readTextFile(actualPath, sFileName, directory).then(html => {
+        const readScript = isAndroid
+            ? Filesystem.readFile({ ...androidPlaylistLocation(actualPath, directory), encoding: Encoding.UTF8 }).then(({ data }) => data)
+            : readTextFile(actualPath, sFileName, directory);
+        readScript.then(html => {
+            if (revision !== playlistActions.getLoadRevision()) return;
+            if (typeof html !== 'string') throw new Error('Contenuto del copione non leggibile.');
             setLoadedScriptHtml(html);
             setScriptPanelOpen(true);
             if (!isAndroid) {
@@ -1428,9 +1476,9 @@ const App: React.FC = () => {
             }
         }).catch(err => {
             console.error("Errore caricamento copione:", err);
-            setLoadedScriptHtml('');
+            if (revision === playlistActions.getLoadRevision()) setLoadedScriptHtml('');
         });
-    } else if (fromDisk) {
+    } else if (!script && (fromDisk || scriptChanged)) {
         setLoadedScriptHtml('');
         setScriptPanelOpen(false);
     }
@@ -1440,6 +1488,7 @@ const App: React.FC = () => {
       const newSong: Song = { id: `manual-${Date.now()}`, title: removeExtension(file.name), url: URL.createObjectURL(file), artist: 'Manual Load', originalFileName: file.name, type: 'audio' };
       audioControls.hardReset();
       setEditingSfxIndex(null);
+      playlistActions.clearPlaylist();
       playlistActions.loadPlaylist([newSong], new Array(9).fill(undefined), undefined, undefined, undefined, false); // Manual load = Dirty
       playlistActions.setSourceFilePath(null);
   };
@@ -1507,6 +1556,7 @@ const App: React.FC = () => {
                 ...old,
                 url: resolvedUrl,
                 path: fullPath,
+                [ATZ_PATH_KIND]: undefined,
                 originalFileName: fileInfo.name,
                 // FIX: Reset Metadata on Relink
                 title: removeExtension(fileInfo.name),
@@ -1537,25 +1587,6 @@ const App: React.FC = () => {
           return;
       }
       
-      const currentFull = playlistState.sourceFilePath || '';
-      
-      // FIX: Ensure FileLoader opens in the current file's directory
-      // This fixes the issue where Quick Save generated a filename-only path
-      if (currentFull) {
-           const dir = EstraiPath(currentFull); // Utility from windowsFileUtils handles slashes
-           if (dir) {
-               setLastExplorerPath(dir);
-           }
-      }
-
-      AppGlobals.Fullname = currentFull;
-      AppGlobals.Playlistpath = EstraiPath(currentFull);
-      if (AppGlobals.Playlistpath && !AppGlobals.Playlistpath.endsWith('/') && !AppGlobals.Playlistpath.endsWith('\\')) {
-           AppGlobals.Playlistpath += '/';
-      }
-      AppGlobals.Playlistfilename = EstraiName(currentFull);
-      AppGlobals.PlaylistLog = AppGlobals.Playlistpath + "Log_" + AppGlobals.Playlistfilename;
-      
       setPickerState({ isOpen: true, target: 'save' });
   };
 
@@ -1573,49 +1604,70 @@ const App: React.FC = () => {
       });
   };
 
-  const handleSaveFromLoader = async (fileName: string, fullPath: string, directory: Directory) => {
-      const content = pendingSaveContent !== null ? pendingSaveContent : playlistActions.generatePlaylistContent();
-      setPendingSaveContent(null); 
+  const handleSaveFromLoader = async (fileName: string, fullPath: string, directory?: Directory, verifyOverwrite = false) => {
       if (pickerState.target === 'save_config') {
           setPickerState(prev => ({ ...prev, isOpen: false }));
           return;
       }
-      const isRealWeb = Capacitor.getPlatform() === 'web' && !isElectron(); 
-      if (isRealWeb) {
-           const blob = new Blob([content], { type: 'text/plain' });
-           const url = URL.createObjectURL(blob);
-           const a = document.createElement('a');
-           a.href = url;
-           a.download = fileName;
-           document.body.appendChild(a);
-           a.click();
-           document.body.removeChild(a);
-           URL.revokeObjectURL(url);
-           setSaveSuccessModal({ isOpen: true, location: 'Download Browser', fileName: fileName });
-           setPickerState(prev => ({ ...prev, isOpen: false }));
-           
-           // MARK AS SAVED
-           playlistActions.markAsSaved();
-           return;
-      }
+      const content = playlistActions.generatePlaylistContent();
+      const isRealWeb = Capacitor.getPlatform() === 'web' && !isElectron();
       try {
-          await writeTextFile(fullPath, fileName, content, directory);
-          await addPlaylistToHistory(fileName, fullPath);
-          playlistActions.setSourceFileName(fileName);
-          playlistActions.setSourceFilePath(fullPath);
-          playlistActions.setSourceDirectory(directory);
-          
-          // MARK AS SAVED
-          playlistActions.markAsSaved();
+          if (isRealWeb) {
+               parseAtz(content, isAndroid);
+               const blob = new Blob([content], { type: 'application/json' });
+               const url = URL.createObjectURL(blob);
+               const a = document.createElement('a');
+               a.href = url;
+               a.download = fileName;
+               document.body.appendChild(a);
+               a.click();
+               document.body.removeChild(a);
+               URL.revokeObjectURL(url);
+               setSaveSuccessModal({ isOpen: true, location: 'Download Browser', fileName: fileName });
+               setPickerState(prev => ({ ...prev, isOpen: false }));
 
-          setSaveSuccessModal({ isOpen: true, location: fullPath, fileName: fileName });
-          setPickerState(prev => ({ ...prev, isOpen: false }));
-          AppGlobals.Fullname = fullPath;
-          AppGlobals.Playlistfilename = fileName;
-          AppGlobals.PlaylistLog = AppGlobals.Playlistpath + "Log_" + fileName;
-      } catch (e: any) {
-          alert("Errore salvataggio: " + e.message);
+               // MARK AS SAVED
+               playlistActions.markAsSaved(content);
+               return;
+          }
+          const revision = playlistActions.getLoadRevision();
+          const save = async () => {
+              try {
+                  if (revision !== playlistActions.getLoadRevision()) return;
+                  await writePlaylist(fullPath, content, directory);
+                  if (revision !== playlistActions.getLoadRevision()) return;
+                  setSaveSuccessModal({ isOpen: true, location: fullPath, fileName });
+                  setPickerState(prev => ({ ...prev, isOpen: false }));
+              } catch (error) {
+                  alert(t.error_save_playlist + (error as Error).message);
+              }
+          };
+          if (verifyOverwrite && await playlistDestinationExists(fullPath, directory)) {
+              if (revision !== playlistActions.getLoadRevision()) return;
+              setConfirmModal({
+                  isOpen: true,
+                  title: t.overwrite_playlist_title,
+                  message: t.overwrite_playlist_message.replace('{path}', fullPath),
+                  confirmText: t.btn_confirm,
+                  cancelText: t.btn_cancel,
+                  action: () => {
+                      setConfirmModal(prev => ({ ...prev, isOpen: false }));
+                      void save();
+                  }
+              });
+              return;
+          }
+          await save();
+      } catch (error) {
+          alert(t.error_save_playlist + (error as Error).message);
       }
+  };
+
+  const handleSaveCurrentPlaylist = () => {
+      const source = playlistState.sourceFilePath;
+      if (!source) return;
+      const destination = atzCurrentSavePath(source);
+      void handleSaveFromLoader(EstraiName(destination), destination, playlistState.sourceDirectory, destination !== source);
   };
 
   const handleLocalCommit = () => {
@@ -1796,167 +1848,37 @@ const App: React.FC = () => {
      });
   };
 
-  // Helper for raw editor saving
-  const parsePlaylistContent = (content: string): { songs: Song[], sfx: SfxItem[], scriptPath: string | null } => {
-    const lines = content.split('\n');
-    const songs: Song[] = [];
-    const sfx: SfxItem[] = new Array(9).fill(undefined);
-    let scriptPath: string | null = null;
-    let isParsingNotes = false;
-    let currentNotePointer: string | null = null;
-    let currentNoteContent: string[] = [];
-    const notesMap: Record<string, string> = {}; 
-
-    lines.forEach((line, index) => {
-        const trimmed = line.trim();
-        
-        if (trimmed.startsWith('SCRIPT_PATH;')) {
-            scriptPath = trimmed.substring(12).trim();
-            return;
-        }
-
-        if (trimmed.startsWith('[NOTE_')) {
-            if (currentNotePointer) {
-                notesMap[currentNotePointer] = currentNoteContent.join('\n');
-            }
-            isParsingNotes = true;
-            currentNotePointer = trimmed;
-            currentNoteContent = [];
-            return;
-        }
-
-        if (isParsingNotes && currentNotePointer) {
-            currentNoteContent.push(trimmed);
-            return;
-        }
-
-        if (!trimmed) return;
-        const parts = line.split(';');
-        
-        if (parts[0] === 'SFX') {
-            const idx = parseInt(parts[1]);
-            if (!isNaN(idx) && idx >= 0 && idx < 9) {
-                // FADE PARSING LOGIC
-                let hasFade = false;
-                let fadeDur = 5;
-                if (parts[6] === '1') { hasFade = true; }
-                else {
-                    const f = parseFloat(parts[6]);
-                    if (f > 0) { hasFade = true; fadeDur = f; }
-                }
-
-                sfx[idx] = {
-                    id: `sfx-${Date.now()}-${idx}`,
-                    label: parts[2],
-                    url: parts[3], // Raw path/url
-                    path: parts[3], 
-                    originalFileName: extractFileName(parts[3]),
-                    trimStart: parseFloat(parts[4]) || 0,
-                    trimEnd: parseFloat(parts[5]) || 0,
-                    hasFadeOut: hasFade,
-                    fadeOutDuration: fadeDur,
-                    customGain: parseFloat(parts[7]) || 1.0
-                };
-            }
-        } else if (parts[0] === 'SEPARATOR') {
-             // NEW: Handle SEPARATOR in Raw Editor
-             songs.push({
-                 id: `sep-${Date.now()}-${index}`,
-                 title: parts[1],
-                 url: '',
-                 type: 'separator',
-                 path: '',
-                 originalFileName: ''
-             });
-        } else {
-            if (parts.length >= 2) {
-                 // FADE PARSING LOGIC
-                 let hasFade = false;
-                 let fadeDur = 5;
-                 if (parts[4] === '1') { hasFade = true; }
-                 else {
-                     const f = parseFloat(parts[4]);
-                     if (f > 0) { hasFade = true; fadeDur = f; }
-                 }
-
-                 songs.push({
-                    id: `song-${Date.now()}-${index}`,
-                    title: parts[0],
-                    url: parts[1], // Raw path/url
-                    path: parts[1], 
-                    originalFileName: extractFileName(parts[1]),
-                    type: 'audio',
-                    trimStart: parseFloat(parts[2]) || 0,
-                    trimEnd: parseFloat(parts[3]) || 0,
-                    hasFadeOut: hasFade,
-                    fadeOutDuration: fadeDur,
-                    customGain: parseFloat(parts[5]) || 1.0,
-                    note: parts[6] || ''
-                 });
-            }
-        }
-    });
-
-    if (currentNotePointer) {
-        notesMap[currentNotePointer] = currentNoteContent.join('\n');
-    }
-
-    // Apply notes to songs
-    songs.forEach(song => {
-        if (song.note && song.note.startsWith('[NOTE_')) {
-            song.note = notesMap[song.note] || '';
-        }
-    });
-
-    return { songs, sfx, scriptPath };
-  };
-
-  // --- FIX: SMART RAW EDITOR SAVE ---
   const handleRawSaveRequest = (content: string) => {
-     const { songs: parsedSongs, sfx: parsedSfx } = parsePlaylistContent(content);
-     
-     // 1. Merge Songs: Preserve URL (File Protocol) if path matches existing
-     const mergedSongs = parsedSongs.map(newSong => {
-         if (newSong.type === 'separator') return newSong; // Separators don't need url merging
+      let parsed: ParsedAtz;
+      try {
+          parsed = parseAtz(content, isAndroid);
+          assertSupportedAtzPaths(parsed);
+      } catch (error) {
+          alert("Errore nella scaletta: " + (error as Error).message);
+          return;
+      }
 
-         const existing = playlistState.songs.find(old => {
-             // Compare by path or filename (trim to be safe)
-             const p1 = (old.path || "").trim();
-             const p2 = (newSong.path || "").trim();
-             const f1 = (old.originalFileName || "").trim();
-             const f2 = (newSong.originalFileName || "").trim();
-             
-             return (p1 && p2 && p1 === p2) || (f1 && f2 && f1 === f2);
-         });
+      const sameReference = (old: Song | SfxItem, item: Song | SfxItem) => {
+          const oldPath = old.path || old.originalFileName || old.url;
+          return oldPath === item.path &&
+              (old[ATZ_PATH_KIND] ?? fileReference(oldPath, isAndroid).kind) === item[ATZ_PATH_KIND];
+      };
+      const availableSongs = playlistState.songs.slice();
+      const songs = parsed.songs.map(song => {
+          if (song.type === 'separator') return song;
+          const index = availableSongs.findIndex(old => old.type !== 'separator' && sameReference(old, song));
+          if (index < 0) return song;
+          const [old] = availableSongs.splice(index, 1);
+          return { ...song, url: old.url, id: old.id };
+      });
+      const sfx = parsed.sfx.map((item, index) => {
+          const old = playlistState.sfxItems[index];
+          return item && old && sameReference(old, item) ? { ...item, url: old.url, id: old.id } : item;
+      });
 
-         if (existing) {
-             // Keep the working URL and ID from the existing song
-             return { ...newSong, url: existing.url, id: existing.id };
-         }
-         return newSong;
-     });
-
-     // 2. Merge SFX
-     const mergedSfx = parsedSfx.map((newSfx, idx) => {
-         if (!newSfx) return undefined;
-         const existing = playlistState.sfxItems[idx];
-         if (existing) {
-             const p1 = (existing.path || "").trim();
-             const p2 = (newSfx.path || "").trim();
-             const f1 = (existing.originalFileName || "").trim();
-             const f2 = (newSfx.originalFileName || "").trim();
-             
-             if ((p1 && p2 && p1 === p2) || (f1 && f2 && f1 === f2)) {
-                 return { ...newSfx, url: existing.url, id: existing.id };
-             }
-         }
-         return newSfx;
-     }) as SfxItem[];
-
-     // 3. Load Merged Data
-     // IMPORTANT: Pass `false` for fromDisk to indicate this is an edit, not a fresh load.
-     handlePlaylistLoaded(mergedSongs, mergedSfx, playlistState.sourceFileName, playlistState.sourceFilePath || undefined, playlistState.sourceDirectory, playlistState.scriptFilePath, false);
-     setRawEditorOpen(false);
+      handlePlaylistLoaded(songs, sfx, playlistState.sourceFileName, playlistState.sourceFilePath || undefined,
+          playlistState.sourceDirectory, parsed.script, false);
+      setRawEditorOpen(false);
   };
 
   const remoteSyncPath = playlistState.sourceFilePath || undefined;
@@ -2060,10 +1982,12 @@ const App: React.FC = () => {
                               onFileSelect={handlePickerSelect}
                               onPlaylistLoaded={() => {}} 
                               onOpenInfo={() => {}} 
-                              initialPath={lastExplorerPath}
+                              initialPath={pickerState.target === 'save' && playlistState.sourceFilePath
+                                  ? EstraiPath(playlistState.sourceFilePath) || (isAndroid ? '.' : '') : lastExplorerPath}
                               onPathChange={setLastExplorerPath}
                               saveMode={pickerState.target === 'save' || pickerState.target === 'save_config'}
                               defaultFileName={pickerState.target === 'save_config' ? 'settings.json' : playlistState.sourceFileName}
+                              onSaveCurrent={pickerState.target === 'save' && playlistState.sourceFilePath ? handleSaveCurrentPlaylist : undefined}
                               onSave={handleSaveFromLoader}
                               language={language}
                           />
@@ -2659,24 +2583,7 @@ const App: React.FC = () => {
 
       {/* SCRIPT WINDOW (Fase 1) */}
       {scriptPanelOpen && (() => {
-          let initPos = undefined;
-          let initSize = undefined;
-          let path = playlistState.scriptFilePath;
-
-          if (playlistState.scriptFilePath) {
-              const parts = playlistState.scriptFilePath.split(';');
-              if (parts.length >= 5) {
-                  path = parts[0];
-                  const w = parseInt(parts[1]);
-                  const h = parseInt(parts[2]);
-                  const x = parseInt(parts[3]);
-                  const y = parseInt(parts[4]);
-                  if (!isNaN(w) && !isNaN(h)) initSize = { width: w, height: h };
-                  if (!isNaN(x) && !isNaN(y)) initPos = { x: x, y: y };
-              } else if (parts.length > 0) {
-                  path = parts[0];
-              }
-          }
+          const geometry = playlistState.script?.window;
 
           return (
               <ScriptPanel 
@@ -2686,8 +2593,8 @@ const App: React.FC = () => {
                   leftPanelWidth={leftPanelWidth}
                   isCompactView={isCompactView}
                   onSaveScript={handleSaveScript}
-                  initialPosition={initPos}
-                  initialSize={initSize}
+                  initialPosition={geometry && { x: geometry.x, y: geometry.y }}
+                  initialSize={geometry && { width: geometry.width, height: geometry.height }}
                   initialHtml={loadedScriptHtml}
                   language={language}
               />

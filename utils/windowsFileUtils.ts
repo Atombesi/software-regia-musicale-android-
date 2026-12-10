@@ -49,6 +49,13 @@ export const CreaFullname = (path: string, filename: string): string => {
     return `${cleanPath}${separator}${filename}`;
 };
 
+// Decode file URIs only. Percent signs in paths returned by the native dialog are literal.
+export const windowsPlaylistPath = (path: string): string => {
+    if (!path.startsWith('file://')) return path;
+    const localPath = path.startsWith('file:///') ? path.slice(8) : '//' + path.slice(7);
+    try { return decodeURIComponent(localPath); } catch { return localPath; }
+};
+
 // ---------------------------------------------------------
 
 /**

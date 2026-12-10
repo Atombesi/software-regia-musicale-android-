@@ -2,7 +2,6 @@ import { Directory } from '@capacitor/filesystem';
 import { Capacitor } from '@capacitor/core';
 import { writeWindowsTextFile, readWindowsTextFile, writeWindowsBinaryFile } from './windowsFileUtils';
 import { writeAndroidTextFile, readAndroidTextFile, saveDownloadedAsset } from './androidFileUtils';
-import { cleanAndroidPath } from './platformUtils';
 import { AppGlobals } from '../globals';
 
 const isAndroidPlatform = () => Capacitor.getPlatform() === 'android';
@@ -79,13 +78,8 @@ export const addPlaylistToHistory = async (name: string, path: string): Promise<
     try {
         const now = Date.now();
         
-        let safePath = (path || name).replace(/\\/g, '/');
-        
-        // FIX: Su Android, puliamo aggressivamente il path prima di salvarlo nello storico
-        if (isAndroidPlatform()) {
-            safePath = cleanAndroidPath(safePath);
-        }
-        
+        const safePath = (path || name).replace(/\\/g, '/');
+
         let currentList: HistoryItem[] = [];
         try {
             const ls = localStorage.getItem(LOCAL_STORAGE_KEY);

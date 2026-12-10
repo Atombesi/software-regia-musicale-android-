@@ -1,4 +1,6 @@
 
+import { ATZ_PATH_KIND, type AtzPathKind } from './utils/atzFormat';
+
 export interface Song {
   id: string;
   title: string;
@@ -7,6 +9,7 @@ export interface Song {
   artist?: string;
   originalFileName?: string; // New field to store actual filename for export
   path?: string; // New field to store the full path/string from the playlist file
+  [ATZ_PATH_KIND]?: AtzPathKind;
   // Editing parameters
   trimStart?: number; // Seconds
   trimEnd?: number;   // Seconds
@@ -22,6 +25,7 @@ export interface SfxItem {
   url: string;
   originalFileName?: string; // Stores the filename for saving/loading
   path?: string; // New field to store the full path
+  [ATZ_PATH_KIND]?: AtzPathKind;
   color?: string; // Optional color for the button
   // Editing parameters matching Song
   trimStart?: number;

@@ -243,10 +243,11 @@ app.whenReady().then(() => {
   ipcMain.handle('dialog:save', async (event, defaultName) => {
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: 'Salva Playlist',
-      defaultPath: defaultName || 'playlist.txt',
+      defaultPath: defaultName && path.isAbsolute(defaultName)
+        ? defaultName
+        : path.join(app.getPath('downloads'), defaultName || 'playlist.ATZ'),
       filters: [
-        { name: 'Text Files', extensions: ['txt'] },
-        { name: 'All Files', extensions: ['*'] }
+        { name: 'Scalette ATZ', extensions: ['ATZ'] }
       ]
     });
     return canceled ? null : filePath;

@@ -7,10 +7,13 @@ import { Capacitor } from '@capacitor/core';
 import { translations } from '../translations';
 import { extractFileName, removeExtension, isAndroidPlatform, isElectron, cleanAndroidPath } from '../utils/platformUtils';
 import { readTextFile, writeTextFile, addPlaylistToHistory, HISTORY_FILENAME, LOCAL_STORAGE_KEY, HistoryItem } from '../utils/filesystemUtils'; 
+import { ATZ_PATH_KIND, ATZ_SLOT_COUNT, assertSupportedAtzPaths, atzSaveName, atzSavePath, isPlaylistFileName, parseAtz, type AtzScript, type ParsedAtz } from '../utils/atzFormat';
+import { androidPlaylistLocation } from '../utils/androidFileUtils';
+import { windowsPlaylistPath } from '../utils/windowsFileUtils';
 import { AppGlobals } from '../globals'; 
 
 interface FileLoaderProps {
-  onPlaylistLoaded: (songs: Song[], sfx: SfxItem[], sourceFileName?: string, sourcePath?: string, sourceDirectory?: Directory, scriptPath?: string | null) => void;
+  onPlaylistLoaded: (songs: Song[], sfx: SfxItem[], sourceFileName?: string, sourcePath?: string, sourceDirectory?: Directory, script?: AtzScript | null) => void;
   onOpenInfo: () => void;
   onClose?: () => void;
   pickerMode?: boolean;
@@ -20,7 +23,8 @@ interface FileLoaderProps {
   language?: Language;
   saveMode?: boolean;
   defaultFileName?: string;
-  onSave?: (fileName: string, fullPath: string, directory: Directory) => void;
+  onSaveCurrent?: () => void;
+  onSave?: (fileName: string, fullPath: string, directory: Directory, verifyOverwrite: boolean) => void;
   onSettingsRequest?: () => void; 
   appVersion?: string; // NEW PROP
 }
@@ -41,6 +45,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
     language = 'it',
     saveMode = false,
     defaultFileName = '',
+    onSaveCurrent,
     onSave,
     onSettingsRequest,
     appVersion
@@ -58,14 +63,14 @@ const FileLoader: React.FC<FileLoaderProps> = ({
   const [manualPathInput, setManualPathInput] = useState<string>("");
 
   // "Playlistfilename": Contiene SOLO il nome del file
-  const [saveFileName, setSaveFileName] = useState(defaultFileName || "");
+  const [saveFileName, setSaveFileName] = useState(saveMode ? atzSaveName(defaultFileName) : defaultFileName);
 
   const [rootDirectory, setRootDirectory] = useState<Directory>(Directory.ExternalStorage);
   const [dirContents, setDirContents] = useState<FileInfo[]>([]);
   const [explorerInitialized, setExplorerInitialized] = useState(false);
   
   // STATE PER LA VIEW (Desktop Save): true = Modale 3 Pulsanti, false = Explorer
-  const [showSaveOptions, setShowSaveOptions] = useState(saveMode && !isAndroidPlatform());
+  const [showSaveOptions, setShowSaveOptions] = useState(saveMode);
 
   const [debugStatus, setDebugStatus] = useState<string>(""); 
 
@@ -85,7 +90,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
   const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
   
   // --- SMART RELINK STATE ---
-  const [pendingRelink, setPendingRelink] = useState<{parsed: any, fileName: string, path: string, directory: Directory} | null>(null);
+  const [pendingRelink, setPendingRelink] = useState<{parsed: ParsedAtz, fileName: string, path: string, directory: Directory} | null>(null);
   const [relinkMode, setRelinkMode] = useState(false); 
 
   // --- BOOKMARKS STATE (Android) ---
@@ -95,25 +100,6 @@ const FileLoader: React.FC<FileLoaderProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const [recentPlaylists, setRecentPlaylists] = useState<HistoryItem[]>([]);
-
-  // 3. Helper per calcolare Fullname in tempo reale
-  const getFullname = (overridePath?: string) => {
-      // FIX: Use current state directly, avoiding AppGlobals
-      let p = overridePath || currentPath;
-      let f = saveFileName;
-      
-      // Safety check: if path is missing, try fallback to initialPath or AppGlobals
-      if (!p && initialPath) p = initialPath;
-      if (!p && AppGlobals.Playlistpath) p = AppGlobals.Playlistpath;
-
-      // Normalizzazione visuale
-      if (p) p = p.replace(/\\/g, '/');
-      
-      if (p && !p.endsWith('/')) {
-          p += '/';
-      }
-      return (p || "") + (f || "");
-  };
 
   useEffect(() => {
     const android = isAndroidPlatform();
@@ -128,7 +114,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
     }
     
     // Sincronizzazione Rigorosa delle Variabili all'avvio
-    if (defaultFileName) setSaveFileName(defaultFileName);
+    if (defaultFileName) setSaveFileName(saveMode ? atzSaveName(defaultFileName) : defaultFileName);
     
     // FORCE INITIALIZATION OF PATH
     if (initialPath) {
@@ -139,11 +125,11 @@ const FileLoader: React.FC<FileLoaderProps> = ({
 
     // Only set default filename from globals if not provided by prop
     if (saveMode && AppGlobals.Playlistfilename && !defaultFileName) {
-        setSaveFileName(AppGlobals.Playlistfilename);
+        setSaveFileName(atzSaveName(AppGlobals.Playlistfilename));
     }
 
     if (android) {
-        if (pickerMode || saveMode) {
+        if (pickerMode) {
              initializeExplorer();
         }
     } else {
@@ -154,15 +140,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
              }, 200);
         }
 
-        if (initialPath && !initialPath.startsWith('blob:') && !initialPath.startsWith('http')) {
-             // Path is already set above
-             if (saveMode) {
-                  setExplorerInitialized(true);
-                  loadAndroidDir(initialPath, Directory.ExternalStorage);
-             }
-        } else if (!AppGlobals.Playlistpath && !initialPath) {
-            detectWindowsPath();
-        }
+        if (!saveMode && !AppGlobals.Playlistpath && !initialPath) detectWindowsPath();
     }
     
     loadHistory();
@@ -177,13 +155,13 @@ const FileLoader: React.FC<FileLoaderProps> = ({
 
   useEffect(() => {
       // FIX: Aggiorna l'input manuale quando cambia il path, pulendo se Android
-      const displayPath = isAndroid ? cleanAndroidPath(currentPath) : currentPath;
+      const displayPath = isAndroid && !saveMode ? cleanAndroidPath(currentPath) : currentPath;
       setManualPathInput(displayPath);
-  }, [currentPath, isAndroid]);
+  }, [currentPath, isAndroid, saveMode]);
 
   useEffect(() => {
-      if (defaultFileName) setSaveFileName(defaultFileName);
-  }, [defaultFileName]);
+      if (defaultFileName) setSaveFileName(saveMode ? atzSaveName(defaultFileName) : defaultFileName);
+  }, [defaultFileName, saveMode]);
 
 
   const detectWindowsPath = async () => {
@@ -201,10 +179,6 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           setCurrentPath(path);
           if (onPathChange) onPathChange(path); 
           
-          if (saveMode) {
-              setExplorerInitialized(true);
-              loadAndroidDir(path, Directory.ExternalStorage);
-          }
       } catch (e) {
           console.error("Detect path failed", e);
       }
@@ -247,10 +221,8 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           try {
               let exists = false;
               if (isAndroidPlatform()) {
-                  // FIX: Puliamo il path per il controllo stat
-                  const cleanP = cleanAndroidPath(item.path);
                   try {
-                       await Filesystem.stat({ path: cleanP, directory: Directory.ExternalStorage }); 
+                       await Filesystem.stat(androidPlaylistLocation(item.path));
                        exists = true;
                   } catch {
                        // Fallback
@@ -258,7 +230,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                   }
               } else {
                   if (window.electronAPI && window.electronAPI.exists) {
-                      exists = await window.electronAPI.exists(item.path);
+                      exists = await window.electronAPI.exists(windowsPlaylistPath(item.path));
                   } else {
                       exists = true; 
                   }
@@ -307,7 +279,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
 
       // FIX: Puliamo eventuali vecchi path nello storico se siamo su Android
       if (isAndroid && loadedItems.length > 0) {
-          loadedItems = loadedItems.map(i => ({...i, path: cleanAndroidPath(i.path)}));
+          loadedItems = loadedItems.map(i => ({ ...i, path: i.path.replace(/\\/g, '/') }));
       }
 
       setRecentPlaylists(loadedItems);
@@ -430,121 +402,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
       return /\.(mp3|wav|ogg|m4a|flac|aac|wma|aiff|alac|3gp|mp4|amr|mid)$/i.test(name);
   };
 
-  const parsePlaylistContent = (content: string): { songs: Song[], sfx: SfxItem[], scriptPath: string | null } => {
-      const lines = content.split('\n');
-      const songs: Song[] = [];
-      const sfx: SfxItem[] = new Array(9).fill(undefined);
-      let scriptPath: string | null = null;
-      let isParsingNotes = false;
-      let currentNotePointer: string | null = null;
-      let currentNoteContent: string[] = [];
-      const notesMap: Record<string, string> = {}; 
-
-      lines.forEach((line, index) => {
-          const trimmed = line.trim();
-          
-          if (trimmed.startsWith('SCRIPT_PATH;')) {
-              scriptPath = trimmed.substring(12).trim();
-              return;
-          }
-
-          if (trimmed.startsWith('[NOTE_')) {
-              if (currentNotePointer) {
-                  notesMap[currentNotePointer] = currentNoteContent.join('\n');
-              }
-              isParsingNotes = true;
-              currentNotePointer = trimmed;
-              currentNoteContent = [];
-              return;
-          }
-
-          if (isParsingNotes && currentNotePointer) {
-              currentNoteContent.push(trimmed);
-              return;
-          }
-
-          if (!trimmed) return;
-          const parts = line.split(';');
-          
-          if (parts[0] === 'SFX') {
-              const idx = parseInt(parts[1]);
-              if (!isNaN(idx) && idx >= 0 && idx < 9) {
-                  // FADE PARSING LOGIC
-                  let hasFade = false;
-                  let fadeDur = 5;
-                  if (parts[6] === '1') { hasFade = true; }
-                  else {
-                      const f = parseFloat(parts[6]);
-                      if (f > 0) { hasFade = true; fadeDur = f; }
-                  }
-
-                  sfx[idx] = {
-                      id: `sfx-${Date.now()}-${idx}`,
-                      label: parts[2],
-                      url: parts[3], // Raw path/url
-                      path: parts[3], 
-                      originalFileName: extractFileName(parts[3]),
-                      trimStart: parseFloat(parts[4]) || 0,
-                      trimEnd: parseFloat(parts[5]) || 0,
-                      hasFadeOut: hasFade,
-                      fadeOutDuration: fadeDur,
-                      customGain: parseFloat(parts[7]) || 1.0
-                  };
-              }
-          } else if (parts[0] === 'SEPARATOR') {
-               // NEW: Handle SEPARATOR in Raw Editor
-               songs.push({
-                   id: `sep-${Date.now()}-${index}`,
-                   title: parts[1],
-                   url: '',
-                   type: 'separator',
-                   path: '',
-                   originalFileName: ''
-               });
-          } else {
-              if (parts.length >= 2) {
-                   // FADE PARSING LOGIC
-                   let hasFade = false;
-                   let fadeDur = 5;
-                   if (parts[4] === '1') { hasFade = true; }
-                   else {
-                       const f = parseFloat(parts[4]);
-                       if (f > 0) { hasFade = true; fadeDur = f; }
-                   }
-
-                   songs.push({
-                      id: `song-${Date.now()}-${index}`,
-                      title: parts[0],
-                      url: parts[1], // Raw path/url
-                      path: parts[1], 
-                      originalFileName: extractFileName(parts[1]),
-                      type: 'audio',
-                      trimStart: parseFloat(parts[2]) || 0,
-                      trimEnd: parseFloat(parts[3]) || 0,
-                      hasFadeOut: hasFade,
-                      fadeOutDuration: fadeDur,
-                      customGain: parseFloat(parts[5]) || 1.0,
-                      note: parts[6] || ''
-                   });
-              }
-          }
-      });
-
-      if (currentNotePointer) {
-          notesMap[currentNotePointer] = currentNoteContent.join('\n');
-      }
-
-      // Apply notes to songs
-      songs.forEach(song => {
-          if (song.note && song.note.startsWith('[NOTE_')) {
-              song.note = notesMap[song.note] || '';
-          }
-      });
-
-      return { songs, sfx, scriptPath };
-  };
-
-  const resolvePathsForLoad = async (parsed: { songs: Song[], sfx: SfxItem[], scriptPath?: string | null }, currentDir: string, rootDir: Directory) => {
+  const resolvePathsForLoad = async (parsed: Pick<ParsedAtz, 'songs' | 'sfx'>, currentDir: string, rootDir: Directory) => {
       const resolvePath = async (filenameOrPath: string) => {
             if (!filenameOrPath) return "";
             
@@ -632,8 +490,9 @@ const FileLoader: React.FC<FileLoaderProps> = ({
   };
 
   // --- SMART RELINK HELPER ---
-  const checkFirstSongAndLoad = async (parsed: { songs: Song[], sfx: SfxItem[], scriptPath?: string | null }, fileName: string, path: string, directory: Directory) => {
+  const checkFirstSongAndLoad = async (parsed: ParsedAtz, fileName: string, path: string, directory: Directory) => {
       
+      assertSupportedAtzPaths(parsed);
       const playlistDir = getDirectoryPath(path);
       
       // 1. Resolve paths normally
@@ -653,11 +512,11 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           setPendingRelink({ parsed, fileName, path, directory });
       } else {
           // 4. Normal Load
-          finishLoading(resolvedSongs, resolvedSfx, fileName, path, directory, parsed.scriptPath);
+          finishLoading(resolvedSongs, resolvedSfx, fileName, path, directory, parsed.script);
       }
   };
 
-  const finishLoading = (resolvedSongs: Song[], resolvedSfx: SfxItem[], fileName: string, path: string, directory: Directory, scriptPath?: string | null) => {
+  const finishLoading = (resolvedSongs: Song[], resolvedSfx: SfxItem[], fileName: string, path: string, directory: Directory, script?: AtzScript | null) => {
       let historyPath = path;
       // FIX: SU ANDROID NON RISOLVIAMO URI ASSOLUTI PER LO STORICO, USIAMO IL PATH RELATIVO
       if (!isAndroid) {
@@ -674,15 +533,13 @@ const FileLoader: React.FC<FileLoaderProps> = ({
               addToHistory(fileName, historyPath);
           }
       } else {
-          // Android: Salva il path "pulito" (es. Download/playlist.txt)
-          addToHistory(fileName, cleanAndroidPath(historyPath));
+          addToHistory(fileName, historyPath);
       }
       
       setSaveFileName(fileName);
-      // Imposta currentPath pulito
-      setCurrentPath(isAndroid ? cleanAndroidPath(getDirectoryPath(path)) : getDirectoryPath(path));
+      setCurrentPath(getDirectoryPath(path));
 
-      onPlaylistLoaded(resolvedSongs, resolvedSfx, fileName, path, directory, scriptPath);
+      onPlaylistLoaded(resolvedSongs, resolvedSfx, fileName, path, directory, script);
   };
 
   const handleRelinkSelect = async (file: FileInfo, fullPath: string) => {
@@ -697,6 +554,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           if (s.type === 'separator') return s;
           return {
               ...s,
+              [ATZ_PATH_KIND]: undefined,
               path: newDir ? `${newDir}/${s.originalFileName || extractFileName(s.path || "")}` : s.originalFileName
           };
       });
@@ -705,6 +563,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           if (!s) return s;
           return {
               ...s,
+              [ATZ_PATH_KIND]: undefined,
               path: newDir ? `${newDir}/${s.originalFileName || extractFileName(s.path || "")}` : s.originalFileName
           };
       });
@@ -717,7 +576,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
       );
 
       // 4. Finish
-      finishLoading(resolvedSongs, resolvedSfx, pendingRelink.fileName, pendingRelink.path, pendingRelink.directory, pendingRelink.parsed.scriptPath);
+      finishLoading(resolvedSongs, resolvedSfx, pendingRelink.fileName, pendingRelink.path, pendingRelink.directory, pendingRelink.parsed.script);
       
       // 5. Cleanup
       setPendingRelink(null);
@@ -729,19 +588,21 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           setIsProcessing(true);
           setError(null);
 
-          let pathForFs = fullPath;
-          // Android: Pulisce file:// e storage root se presenti nello storico
-          if (isAndroid) {
-              pathForFs = cleanAndroidPath(pathForFs);
-          } else {
-              pathForFs = pathForFs.replace(/\\/g, '/');
+          const contentStr = await (isAndroid
+              ? Filesystem.readFile({ ...androidPlaylistLocation(fullPath), encoding: Encoding.UTF8 }).then(({ data }) => data)
+              : window.electronAPI
+                  ? window.electronAPI.readFile(windowsPlaylistPath(fullPath))
+                  : readTextFile(fullPath, fileName));
+          if (typeof contentStr !== 'string') throw new Error('Contenuto della scaletta non leggibile.');
+          let parsed: ParsedAtz;
+          try {
+              parsed = parseAtz(contentStr, isAndroid);
+              assertSupportedAtzPaths(parsed);
+          } catch (error) {
+              setError("Errore caricamento: " + (error as Error).message);
+              return;
           }
-
-          const contentStr = await readTextFile(pathForFs, fileName);
-          const parsed = parsePlaylistContent(contentStr);
           
-          // Estrazione sicura della directory
-          const directory = getDirectoryPath(fullPath);
           const dirEnum = Directory.ExternalStorage; 
 
           // === USE SMART CHECK INSTEAD OF DIRECT RESOLVE ===
@@ -770,17 +631,11 @@ const FileLoader: React.FC<FileLoaderProps> = ({
              if (perm.publicStorage !== 'granted') await Filesystem.requestPermissions();
           } catch (e) {}
 
-          let options: any = { path: path, directory: directory };
-          // Se path assoluto (file:// o /storage), togli directory
-          if (path.startsWith('file://') || path.startsWith('/')) {
-              options = { path: path }; 
-          }
-
-          const result = await Filesystem.readdir(options);
+          const result = await Filesystem.readdir(androidPlaylistLocation(path, directory));
           
           const sorted = result.files.sort((a, b) => {
-               const aTxt = a.name.toLowerCase().endsWith('.txt');
-               const bTxt = b.name.toLowerCase().endsWith('.txt');
+               const aTxt = isPlaylistFileName(a.name);
+               const bTxt = isPlaylistFileName(b.name);
                const aAudio = isAudioFile(a.name);
                const bAudio = isAudioFile(b.name);
                if (a.type === 'directory' && b.type !== 'directory') return -1;
@@ -806,7 +661,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
 
       } catch (err: any) {
           if (path !== '') { 
-              loadAndroidDir('', Directory.ExternalStorage); 
+              await loadAndroidDir('', Directory.ExternalStorage);
               return; 
           }
           setError(t.error_read_folder + ": " + (err.message || JSON.stringify(err)));
@@ -872,13 +727,13 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           return;
       } 
       if (saveMode) {
-          if (file.type === 'file') setSaveFileName(file.name);
+          if (file.type === 'file') setSaveFileName(atzSaveName(file.name));
           return;
       }
       if (pickerMode || relinkMode) { 
           if (isAudioFile(file.name)) {
               let fullPath = "";
-              if (currentPath.startsWith('file://')) {
+              if (currentPath.startsWith('file://') || currentPath.startsWith('/')) {
                   const prefix = currentPath.endsWith('/') ? currentPath : currentPath + '/';
                   fullPath = `${prefix}${file.name}`;
               } else {
@@ -897,13 +752,13 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           }
           return;
       }
-      if (file.name.toLowerCase().endsWith('.txt')) {
+      if (isPlaylistFileName(file.name)) {
           try {
               setIsProcessing(true);
               let filePath = "";
               let useAbs = false;
               
-              if (currentPath.startsWith('file://')) {
+              if (currentPath.startsWith('file://') || currentPath.startsWith('/')) {
                   const prefix = currentPath.endsWith('/') ? currentPath : currentPath + '/';
                   filePath = `${prefix}${file.name}`;
                   useAbs = true;
@@ -913,13 +768,14 @@ const FileLoader: React.FC<FileLoaderProps> = ({
               
               let contentsData = "";
               if (useAbs) {
-                  const res = await Filesystem.readFile({ path: filePath }); 
-                  contentsData = res.data as string;
+                  const res = await Filesystem.readFile({ path: filePath, encoding: Encoding.UTF8 });
+                  if (typeof res.data !== 'string') throw new Error('Contenuto della scaletta non leggibile.');
+                  contentsData = res.data;
               } else {
                   contentsData = await readTextFile(filePath, file.name, rootDirectory);
               }
               
-              const parsed = parsePlaylistContent(contentsData);
+              const parsed = parseAtz(contentsData, isAndroid);
               
               await checkFirstSongAndLoad(parsed, file.name, filePath, rootDirectory);
 
@@ -957,8 +813,8 @@ const FileLoader: React.FC<FileLoaderProps> = ({
               mtime: f.lastModified,
               uri: ''
           })).sort((a,b) => {
-              const aTxt = a.name.toLowerCase().endsWith('.txt');
-              const bTxt = b.name.toLowerCase().endsWith('.txt');
+              const aTxt = isPlaylistFileName(a.name);
+              const bTxt = isPlaylistFileName(b.name);
               if (aTxt && !bTxt) return -1;
               if (!aTxt && bTxt) return 1;
               return a.name.localeCompare(b.name);
@@ -1007,18 +863,21 @@ const FileLoader: React.FC<FileLoaderProps> = ({
               }
               return;
           }
-          const playlistFile = files.find(f => f.name.toLowerCase().endsWith('.txt'));
+          const playlistFile = files.find(f => isPlaylistFileName(f.name));
           if (playlistFile) {
               const reader = new FileReader();
               reader.onload = async (ev) => {
-                  const content = ev.target?.result as string;
-                  const parsed = parsePlaylistContent(content);
-                  
-                  let loadPath = (playlistFile as any).path || playlistFile.name;
-                  const loadDirEnum = Directory.ExternalStorage; 
-
-                  await checkFirstSongAndLoad(parsed, playlistFile.name, loadPath, loadDirEnum);
+                  try {
+                      const content = ev.target?.result;
+                      if (typeof content !== 'string') throw new Error('Contenuto della scaletta non leggibile.');
+                      const parsed = parseAtz(content, isAndroid);
+                      const loadPath = (playlistFile as any).path || playlistFile.name;
+                      await checkFirstSongAndLoad(parsed, playlistFile.name, loadPath, Directory.ExternalStorage);
+                  } catch (error) {
+                      setError("Errore caricamento: " + (error as Error).message);
+                  }
               };
+              reader.onerror = () => setError("Errore lettura scaletta.");
               reader.readAsText(playlistFile);
           } else {
               const audioFiles = files.filter(f => isAudioFile(f.name)).sort((a,b) => a.name.localeCompare(b.name));
@@ -1035,7 +894,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                           originalFileName: f.name 
                       };
                   });
-                  onPlaylistLoaded(songs, new Array(6).fill(undefined), undefined, undefined, undefined);
+                  onPlaylistLoaded(songs, new Array(ATZ_SLOT_COUNT).fill(undefined), undefined, undefined, undefined);
               } else {
                   setError("Nessun file trovato.");
               }
@@ -1048,61 +907,49 @@ const FileLoader: React.FC<FileLoaderProps> = ({
   };
 
   // --- SAVE HANDLERS ---
-  const handleSaveClick = () => {
-      if (!onSave) return;
-      
-      // FIX: Always respect the input field value first, falling back to globals only on init
-      // Here, `saveFileName` is bound to the input, so it holds the TRUTH.
-      let finalName = saveFileName;
-      
-      if (!finalName.toLowerCase().endsWith('.txt')) finalName += ".txt";
-      
-      // FIX: Construct the full path explicitly based on current browser location + typed name
-      // This ignores any previous file loaded path logic when saving.
-      let fullPath;
-      if (isAndroid) {
-          // Use current clean path from the explorer
-          const cleanP = cleanAndroidPath(currentPath);
-          const separator = cleanP.endsWith('/') ? '' : '/';
-          // Force join: Folder + / + Name
-          fullPath = `${cleanP}${separator}${finalName}`;
-      } else {
-          // Desktop Fallback: if currentPath is empty, check if we have a robust fallback from props
-          // This fixes the "Save" (overwrite) case where UI didn't refresh currentPath in time.
-          fullPath = getFullname(initialPath); 
+  const confirmDestination = () => {
+      if (!onSave || isProcessing || error) return;
+      const finalName = atzSaveName(saveFileName);
+      if (/[\\/<>:"|?*]/.test(finalName)) {
+          alert(t.invalid_playlist_filename);
+          return;
       }
-      
-      onSave(finalName, fullPath, rootDirectory);
+
+      const path = currentPath.replace(/\\/g, '/');
+      const separator = !path || path.endsWith('/') ? '' : '/';
+      setSaveFileName(finalName);
+      onSave(finalName, path + separator + finalName, rootDirectory, true);
   };
 
   const enableSaveAs = async () => {
-      console.log("Checking electronAPI:", (window as any).electronAPI); 
-      if ((window as any).electronAPI) {
-          const defaultName = saveFileName || 'playlist.txt';
+      if (window.electronAPI) {
+          const defaultName = atzSaveName(saveFileName);
+          const directory = windowsPlaylistPath(initialPath).replace(/\\/g, '/');
+          const defaultPath = directory ? directory.replace(/\/$/, '') + '/' + defaultName : defaultName;
           try {
-              const fullPath = await (window as any).electronAPI.saveDialog(defaultName);
-              if (fullPath && onSave) {
-                   const fileName = extractFileName(fullPath);
-                   onSave(fileName, fullPath, rootDirectory);
+              const selectedPath = await window.electronAPI.saveDialog(defaultPath);
+              if (selectedPath && onSave) {
+                   const destination = atzSavePath(selectedPath);
+                   const fileName = destination.split(/[\\/]/).pop()!;
+                   onSave(fileName, destination, rootDirectory, selectedPath !== destination);
               }
-          } catch (e) {
-              console.error("Save Dialog Error", e);
+          } catch (error) {
+              alert(t.error_save_playlist + (error as Error).message);
           }
           return;
       }
 
-      if (!isAndroid && folderInputRef.current) {
-          folderInputRef.current.click();
-      } else {
+      if (isAndroidPlatform()) {
           setShowSaveOptions(false);
-          if (!explorerInitialized && currentPath) {
-              initializeExplorer();
-          }
+          loadAndroidDir(initialPath || 'Download', Directory.ExternalStorage);
+          setExplorerInitialized(true);
+      } else {
+          folderInputRef.current?.click();
       }
   };
 
-  // 1. DESKTOP "3 BUTTONS DIALOG"
-  if (!isAndroid && saveMode && showSaveOptions) {
+  // 1. SAVE OPTIONS
+  if (saveMode && showSaveOptions) {
       return (
           <div className="flex flex-col h-full bg-slate-950 items-center justify-center p-6 relative">
               <input 
@@ -1123,7 +970,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                   
                   <div className="flex flex-col gap-4">
                       <button 
-                        onClick={handleSaveClick}
+                        onClick={onSaveCurrent ?? enableSaveAs}
                         className="py-5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold transition-all shadow-lg shadow-emerald-900/20 active:scale-95 flex items-center justify-center gap-3 group"
                       >
                           <Save className="w-6 h-6 group-hover:scale-110 transition-transform" /> 
@@ -1171,7 +1018,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                  multiple 
                  ref={fileInputRef}
                  onChange={handleWebFileSelect}
-                 accept={pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".txt,.mp3,.wav,.ogg,.m4a,.flac"}
+                 accept={pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".atz,.txt,.mp3,.wav,.ogg,.m4a,.flac"}
                  className="hidden" 
               />
 
@@ -1179,7 +1026,10 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                   <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2 overflow-hidden flex-1 mr-2">
                           <button 
-                              onClick={() => setExplorerInitialized(false)}
+                              onClick={() => {
+                                  setExplorerInitialized(false);
+                                  if (saveMode) setShowSaveOptions(true);
+                              }}
                               className="p-2 -ml-2 mr-1 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
                               title="Indietro / Chiudi"
                           >
@@ -1312,17 +1162,17 @@ const FileLoader: React.FC<FileLoaderProps> = ({
               <div className="flex-1 overflow-y-auto p-2 pb-24">
                   {isProcessing ? <div className="flex justify-center p-8"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-500"></div></div> : (
                       <div className="grid grid-cols-1 gap-1">
-                          {dirContents.map((file, idx) => {
+                          {dirContents.filter(file => !saveMode || file.type === 'directory' || !/\.txt$/i.test(file.name)).map((file, idx) => {
                               const isDir = file.type === 'directory';
-                              const isTxt = file.name.toLowerCase().endsWith('.txt');
+                              const isPlaylist = isPlaylistFileName(file.name);
                               const isAudio = isAudioFile(file.name);
                               let isDisabled = false;
-                              if (saveMode) { if (!isDir && !isTxt) isDisabled = true; } 
+                              if (saveMode) { if (!isDir && !isPlaylist) isDisabled = true; }
                               else if (pickerMode || relinkMode) { if (!isDir && !isAudio) isDisabled = true; } 
-                              else { if (!isDir && !isTxt && !isAudio) isDisabled = true; }
+                              else { if (!isDir && !isPlaylist && !isAudio) isDisabled = true; }
                               return (
                                   <button key={idx} onClick={() => !isDisabled && handleFileClick(file)} disabled={isDisabled} className={`flex items-center gap-3 p-4 rounded-lg border transition-colors text-left group ${isDisabled ? 'opacity-30 border-transparent cursor-not-allowed' : 'bg-slate-900/50 border-slate-800 hover:bg-slate-800'}`}>
-                                      <div className="shrink-0 text-slate-500 group-hover:text-emerald-400">{isDir ? <Folder className="w-8 h-8 fill-slate-800" /> : (isTxt ? <FileText className="w-8 h-8 text-amber-500" /> : <Music className="w-8 h-8" />)}</div>
+                                      <div className="shrink-0 text-slate-500 group-hover:text-emerald-400">{isDir ? <Folder className="w-8 h-8 fill-slate-800" /> : (isPlaylist ? <FileText className="w-8 h-8 text-amber-500" /> : <Music className="w-8 h-8" />)}</div>
                                       <div className="flex-1 min-w-0"><h4 className={`text-base font-medium truncate ${isDir ? 'text-white' : 'text-slate-300'}`}>{file.name}</h4>{file.type === 'file' && <p className="text-xs text-slate-500">{file.size ? (file.size/1024/1024).toFixed(2) + ' MB' : ''}</p>}</div>
                                       {!isDisabled && <ChevronRight className="w-5 h-5 text-slate-600" />}
                                   </button>
@@ -1333,8 +1183,8 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                   )}
               </div>
               {saveMode && <div className="absolute bottom-0 left-0 w-full p-4 bg-slate-900 border-t border-slate-800 shrink-0 flex items-center gap-4 z-20 shadow-[0_-5px_15px_rgba(0,0,0,0.5)]">
-                  <div className="flex-1"><label className="block text-xs text-slate-500 font-bold uppercase mb-1">{t.file_name_label}</label><div className="relative"><input type="text" value={saveFileName} onChange={(e) => setSaveFileName(e.target.value)} className="w-full bg-slate-800 border border-slate-600 rounded-lg py-3 px-4 text-white font-mono focus:outline-none focus:border-emerald-500" placeholder="playlist.txt"/></div></div>
-                  <button onClick={handleSaveClick} className="h-12 px-8 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-lg flex items-center gap-2 transition-transform active:scale-95 mt-5"><Save className="w-5 h-5" /> {t.btn_save}</button>
+                  <div className="flex-1"><label className="block text-xs text-slate-500 font-bold uppercase mb-1">{t.file_name_label}</label><div className="relative"><input type="text" value={saveFileName} onChange={(e) => setSaveFileName(e.target.value)} className="w-full bg-slate-800 border border-slate-600 rounded-lg py-3 px-4 text-white font-mono focus:outline-none focus:border-emerald-500" placeholder="playlist.ATZ"/></div></div>
+                  <button onClick={confirmDestination} disabled={isProcessing || !!error} className="h-12 px-8 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-lg flex items-center gap-2 transition-transform active:scale-95 mt-5"><Save className="w-5 h-5" /> {t.btn_save}</button>
               </div>}
           </div>
       );
@@ -1349,7 +1199,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
             multiple 
             ref={fileInputRef}
             onChange={handleWebFileSelect}
-            accept={pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".txt,.mp3,.wav,.ogg,.m4a,.flac"}
+            accept={pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".atz,.txt,.mp3,.wav,.ogg,.m4a,.flac"}
             className="hidden" 
         />
         {/* ... (Existing code for Modals remains unchanged but is omitted here for brevity as it was not changed) ... */}
@@ -1415,7 +1265,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                                     };
                                 });
 
-                                finishLoading(songsWithRawPaths, sfxWithRawPaths, pendingRelink.fileName, pendingRelink.path, pendingRelink.directory, pendingRelink.parsed.scriptPath);
+                                finishLoading(songsWithRawPaths, sfxWithRawPaths, pendingRelink.fileName, pendingRelink.path, pendingRelink.directory, pendingRelink.parsed.script);
                                 setPendingRelink(null);
                             }}
                             className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg font-bold border border-slate-700"
@@ -1639,7 +1489,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                 
                 {!pickerMode && !relinkMode && (
                     <button 
-                        onClick={() => { onPlaylistLoaded([], new Array(6).fill(undefined), undefined, undefined, undefined); }}
+                        onClick={() => { onPlaylistLoaded([], new Array(ATZ_SLOT_COUNT).fill(undefined), undefined, undefined, undefined); }}
                         className="flex-1 flex flex-col items-center justify-center gap-3 bg-slate-900 border border-slate-700 hover:border-indigo-500 hover:bg-slate-800 p-6 rounded-2xl transition-all group shadow-xl active:scale-95"
                     >
                         <div className="p-3 rounded-full bg-indigo-500/10 text-indigo-500 group-hover:scale-110 transition-transform">
@@ -1675,7 +1525,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                             multiple 
                             ref={fileInputRef}
                             onChange={handleWebFileSelect}
-                            accept={pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".txt,.mp3,.wav,.ogg,.m4a,.flac"}
+                            accept={pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".atz,.txt,.mp3,.wav,.ogg,.m4a,.flac"}
                             className="hidden" 
                          />
                          <div className="p-3 rounded-full bg-emerald-500/10 text-emerald-500 group-hover:scale-110 transition-transform">
