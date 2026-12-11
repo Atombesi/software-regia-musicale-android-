@@ -21,8 +21,6 @@ function resetViewer(viewer: PDFViewer) {
     viewer.setDocument(null);
 }
 
-const contrastLevels = ['Originale', 'Minimo', 'Leggero', 'Medio', 'Elevato'];
-const contrastExponents = [0.9, 0.8, 0.7, 0.6];
 const nightBlack = 18 / 255;
 const nightRange = 1 - nightBlack;
 
@@ -48,10 +46,10 @@ export default function PdfScriptPanel() {
     const [busy, setBusy] = useState(false);
     const [name, setName] = useState('');
     const [error, setError] = useState('');
-    const [displayMode, setDisplayMode] = useState<'normal' | 'night' | 'dimmed'>('normal');
-    const [brightness, setBrightness] = useState(65);
+    const [displayMode, setDisplayMode] = useState<'light' | 'night'>('light');
+    const [brightness, setBrightness] = useState(55);
     const nightMode = displayMode === 'night';
-    const [nightContrast, setNightContrast] = useState(0);
+    const dimmed = !nightMode && brightness < 100;
 
     useEffect(() => {
         const viewport = container.current!;
@@ -202,20 +200,19 @@ export default function PdfScriptPanel() {
         <main className="flex h-screen flex-col overflow-hidden bg-slate-950 text-slate-100">
             <svg width="0" height="0" className="absolute pointer-events-none" aria-hidden="true">
                 <defs>
-                    {contrastExponents.map((exponent, index) => (
-                        <filter key={exponent} id={`pdf-night-contrast-${index + 1}`} colorInterpolationFilters="sRGB">
-                            <feComponentTransfer>
-                                <feFuncR type="linear" slope={1 / nightRange} intercept={-nightBlack / nightRange} />
-                                <feFuncG type="linear" slope={1 / nightRange} intercept={-nightBlack / nightRange} />
-                                <feFuncB type="linear" slope={1 / nightRange} intercept={-nightBlack / nightRange} />
-                            </feComponentTransfer>
-                            <feComponentTransfer>
-                                <feFuncR type="gamma" amplitude={nightRange} exponent={exponent} offset={nightBlack} />
-                                <feFuncG type="gamma" amplitude={nightRange} exponent={exponent} offset={nightBlack} />
-                                <feFuncB type="gamma" amplitude={nightRange} exponent={exponent} offset={nightBlack} />
-                            </feComponentTransfer>
-                        </filter>
-                    ))}
+                    <filter id="pdf-night-contrast-4" colorInterpolationFilters="sRGB">
+                        <feComponentTransfer>
+                            <feFuncR type="linear" slope={1 / nightRange} intercept={-nightBlack / nightRange} />
+                            <feFuncG type="linear" slope={1 / nightRange} intercept={-nightBlack / nightRange} />
+                            <feFuncB type="linear" slope={1 / nightRange} intercept={-nightBlack / nightRange} />
+                        </feComponentTransfer>
+                        <feComponentTransfer>
+                            <feFuncR type="gamma" amplitude={nightRange} exponent={0.6} offset={nightBlack} />
+                            <feFuncG type="gamma" amplitude={nightRange} exponent={0.6} offset={nightBlack} />
+                            <feFuncB type="gamma" amplitude={nightRange} exponent={0.6} offset={nightBlack} />
+                        </feComponentTransfer>
+                    </filter>
+
                 </defs>
             </svg>
             <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-700 bg-slate-900 p-2">
@@ -240,23 +237,14 @@ export default function PdfScriptPanel() {
                     <select className={control + ' w-36'} aria-label="Modalità di visualizzazione"
                         value={displayMode} onChange={event => {
                             const mode = event.currentTarget.value;
-                            if (mode === 'normal' || mode === 'night' || mode === 'dimmed') setDisplayMode(mode);
+                            if (mode === 'light' || mode === 'night') setDisplayMode(mode);
                         }}>
-                        <option value="normal">Normale</option>
-                        <option value="night">Notturna</option>
-                        <option value="dimmed">Luce attenuata</option>
+                        <option value="light">Chiaro</option>
+                        <option value="night">Notturno</option>
                     </select>
                     {/* Reserve the same space in every mode so wrapping cannot move the PDF viewport. */}
                     <div className="flex h-9 w-36 items-center justify-between gap-2">
-                        {nightMode && (
-                            <select className={control + ' w-full'} aria-label="Contrasto sperimentale" value={nightContrast}
-                                onChange={event => setNightContrast(Number(event.currentTarget.value))}>
-                                {contrastLevels.map((label, index) => (
-                                    <option key={label} value={index}>{index} - {label}</option>
-                                ))}
-                            </select>
-                        )}
-                        {displayMode === 'dimmed' && (
+                        {!nightMode && (
                             <>
                                 <input className="min-w-0 flex-1 accent-indigo-400" type="range" min={30} max={100} step={5}
                                     id="pdf-brightness" aria-label="Luminosità" value={brightness}
@@ -269,8 +257,8 @@ export default function PdfScriptPanel() {
                 {name && <span className="min-w-0 flex-1 truncate text-sm text-slate-300" title={name}>{name}</span>}
             </header>
             <div className="relative min-h-0 flex-1">
-                <div ref={container} className="absolute inset-0 overflow-auto" data-pdf-theme={displayMode}
-                    style={displayMode === 'dimmed' ? { '--pdf-brightness': brightness / 100 } as CSSProperties : undefined} data-night-contrast={nightMode ? nightContrast : undefined} aria-label="Pagine del PDF">
+                <div ref={container} className="absolute inset-0 overflow-auto" data-pdf-theme={nightMode ? 'night' : dimmed ? 'dimmed' : 'light'}
+                    style={dimmed ? { '--pdf-brightness': brightness / 100 } as CSSProperties : undefined} aria-label="Pagine del PDF">
                     <div ref={pages} className="pdfViewer" style={{ minWidth: 'max-content' }} />
                 </div>
                 {(busy || error || !name) && (

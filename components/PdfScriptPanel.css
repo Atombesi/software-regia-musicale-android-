@@ -9,23 +9,7 @@
 
 /* Map white to #121212 and black to #FFFFFF on the raster layer only. */
 [data-pdf-theme="night"] .pdfViewer .canvasWrapper > canvas {
-    filter: invert(1) hue-rotate(180deg) contrast(0.868132) brightness(1.070588) var(--pdf-night-curve, );
-}
-
-[data-night-contrast="1"] {
-    --pdf-night-curve: url(#pdf-night-contrast-1);
-}
-
-[data-night-contrast="2"] {
-    --pdf-night-curve: url(#pdf-night-contrast-2);
-}
-
-[data-night-contrast="3"] {
-    --pdf-night-curve: url(#pdf-night-contrast-3);
-}
-
-[data-night-contrast="4"] {
-    --pdf-night-curve: url(#pdf-night-contrast-4);
+    filter: invert(1) hue-rotate(180deg) contrast(0.868132) brightness(1.070588) url(#pdf-night-contrast-4);
 }
 
 [data-pdf-theme="dimmed"] {
