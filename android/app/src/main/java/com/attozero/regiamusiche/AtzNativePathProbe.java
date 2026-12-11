@@ -7,7 +7,7 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
 
-/** Local path checks for a future Android adapter bridge. This class has no registered entry point. */
+/** Read-only filesystem operations behind the Android ATZ probe. */
 final class AtzNativePathProbe {
     static final class Inspection {
         final String status;
@@ -50,6 +50,7 @@ final class AtzNativePathProbe {
     static String checkReadability(String path) {
         if (!new File(path).isAbsolute()) return "unreadable";
         try {
+            if (!new File(path).getCanonicalPath().equals(path)) return "unreadable";
             FileDescriptor file = Os.open(path, OsConstants.O_RDONLY | OsConstants.O_NONBLOCK | OsConstants.O_NOFOLLOW, 0);
             try {
                 return OsConstants.S_ISREG(Os.fstat(file).st_mode) ? "verified" : "unreadable";
@@ -58,7 +59,7 @@ final class AtzNativePathProbe {
             }
         } catch (ErrnoException error) {
             return ioIssue(error);
-        } catch (SecurityException error) {
+        } catch (IOException | SecurityException error) {
             return "unreadable";
         }
     }

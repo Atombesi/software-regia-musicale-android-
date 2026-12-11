@@ -15,3 +15,7 @@ root.render(
     <App />
   </React.StrictMode>
 );
+
+if (window.location.hash === '#atz-path-diagnostics') {
+  void import('./utils/atzPathDiagnostics').catch(error => console.error('Unable to start ATZ diagnostics', error));
+}

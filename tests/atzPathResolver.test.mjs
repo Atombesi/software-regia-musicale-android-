@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { atzFileUrl, resolveAtzPath } from '../utils/atzPathResolver.ts';
 import { createWindowsAtzPathAdapter } from '../utils/atzWindowsPathAdapter.ts';
+import { dispatchWindowsAtzProbe } from '../electron/atzPathProbe.mjs';
 
 function simulated(platform, entries, directories = {}, { canonical = true } = {}) {
     const inspected = [];
@@ -184,7 +185,11 @@ test('filesystem reale Windows: apertura verificata, assenza e directory', { ski
         await mkdir(join(root, 'Audio'));
         const name = 'È 100%20.wav';
         await writeFile(join(root, 'Audio', name), 'sample');
-        const adapter = createWindowsAtzPathAdapter();
+        const adapter = createWindowsAtzPathAdapter({
+            inspectFile: path => dispatchWindowsAtzProbe('inspectFile', path),
+            canonicalDirectory: path => dispatchWindowsAtzProbe('canonicalDirectory', path),
+            checkReadability: path => dispatchWindowsAtzProbe('checkReadability', path)
+        });
         const context = { atzPath: join(root, 'Scaletta.ATZ') };
         const result = await resolveAtzPath({ kind: 'atz-relative', path: 'Audio/' + name }, context, adapter);
         assert.equal(result.status, 'found');

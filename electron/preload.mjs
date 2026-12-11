@@ -4,6 +4,11 @@ console.log('--- PRELOAD SCRIPT STARTING ---');
 
 try {
   contextBridge.exposeInMainWorld('electronAPI', {
+    atzPathProbe: {
+      inspectFile: (path) => ipcRenderer.invoke('atz-path:probe', 'inspectFile', path),
+      canonicalDirectory: (path) => ipcRenderer.invoke('atz-path:probe', 'canonicalDirectory', path),
+      checkReadability: (path) => ipcRenderer.invoke('atz-path:probe', 'checkReadability', path)
+    },
     // FILESYSTEM
     saveDialog: (defaultName) => ipcRenderer.invoke('dialog:save', defaultName),
     selectFolder: () => ipcRenderer.invoke('dialog:openDirectory'),

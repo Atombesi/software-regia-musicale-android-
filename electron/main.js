@@ -3,7 +3,8 @@ import path from 'path';
 import fs from 'fs/promises';
 import { createReadStream, existsSync } from 'fs';
 import { constants } from 'fs'; 
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
+import { dispatchWindowsAtzProbe } from './atzPathProbe.mjs';
 import { WebSocketServer } from 'ws';
 import http from 'http';
 import os from 'os';
@@ -239,6 +240,20 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  ipcMain.handle('atz-path:probe', (event, operation, physicalPath) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
+        || !event.senderFrame || event.senderFrame !== mainWindow.webContents.mainFrame) {
+      throw new Error('Untrusted ATZ probe sender');
+    }
+    const senderUrl = new URL(event.senderFrame.url);
+    const packagedApp = pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
+    senderUrl.hash = '';
+    if (senderUrl.href !== packagedApp && (app.isPackaged || senderUrl.href !== 'http://localhost:5173/')) {
+      throw new Error('Untrusted ATZ probe origin');
+    }
+    return dispatchWindowsAtzProbe(operation, physicalPath);
+  });
+
   // 1. Dialog Salvataggio
   ipcMain.handle('dialog:save', async (event, defaultName) => {
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {

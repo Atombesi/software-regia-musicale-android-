@@ -1,5 +1,6 @@
 
 import { ATZ_PATH_KIND, type AtzPathKind } from './utils/atzFormat';
+import type { WindowsAtzProbe } from './utils/atzWindowsPathAdapter';
 
 export interface Song {
   id: string;
@@ -51,6 +52,7 @@ export type Language = 'it' | 'en';
 declare global {
   interface Window {
     electronAPI?: {
+      atzPathProbe: WindowsAtzProbe;
       saveDialog: (defaultName: string) => Promise<string | null>;
       selectFolder: () => Promise<string | null>; // NEW: Select Folder Dialog
       readFile: (path: string) => Promise<string>;
