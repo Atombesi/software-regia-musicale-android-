@@ -28,6 +28,7 @@ import { useShowLogger } from './hooks/useShowLogger';
 import { useRemoteSync } from './hooks/useRemoteSync'; 
 import { writeTextFile, readTextFile, addPlaylistToHistory, saveDownloadedAssetUniversal } from './utils/filesystemUtils'; 
 import { sfxFileIsMissing, sfxIsPlayable, trackIsPlayable } from './utils/mediaAvailability';
+import { downloadRemoteAssets, getRemoteAssetCollisions, remoteAssetKey } from './utils/remoteAssetDownload';
 import { getSfxRemaining, getSfxSegment, releaseSfxAudio, SfxPlayback, startPlaybackStateBroadcast } from './utils/sfxPlayback';
 import { windowsAudioSelection } from './utils/windowsAudioSelection';
 import { ATZ_PATH_KIND, atzCurrentSavePath, fileReference, parseAtz, type AtzScript, type ParsedAtz } from './utils/atzFormat';
@@ -786,8 +787,9 @@ const App: React.FC = () => {
 
   const receivedPlaylistRevision = useRef(0);
   const remoteCacheOwners = useRef(new Map<string, string>());
-  const remoteAssetKey = (item: Song | SfxItem, masterPath?: string) =>
-      JSON.stringify([masterPath, item.path]);
+  const remoteDownloadSession = useRef(0);
+  const remotePlaylistPending = useRef<Promise<void>>();
+  const loadedRemotePlaylist = useRef<{ masterPath?: string; loadRevision: number; session: number }>();
 
   const verifyRemoteAssets = async <T extends Song | SfxItem>(items: T[], masterPath?: string): Promise<T[]> => {
       const adapter = getAtzLoadAdapter(isAndroid);
@@ -814,13 +816,22 @@ const App: React.FC = () => {
       return verified;
   };
 
-  const handleRemotePlaylist = useCallback(async (songs: Song[], sfx: SfxItem[], masterPath?: string) => {
+  const handleRemotePlaylist = useCallback((songs: Song[], sfx: SfxItem[], masterPath?: string) => {
       const revision = ++receivedPlaylistRevision.current;
-      const [processedSongs, processedSfx] = await Promise.all([verifyRemoteAssets(songs, masterPath), verifyRemoteAssets(sfx, masterPath)]);
-      if (revision !== receivedPlaylistRevision.current) return;
-      playlistActions.loadPlaylist(processedSongs, processedSfx, "Remote Playlist", "/remote", undefined, true);
-      setAppMode('presentation');
-      setRemoteMasterPath(masterPath);
+      const pending = (async () => {
+          const [processedSongs, processedSfx] = await Promise.all([verifyRemoteAssets(songs, masterPath), verifyRemoteAssets(sfx, masterPath)]);
+          if (revision !== receivedPlaylistRevision.current) return;
+          playlistActions.loadPlaylist(processedSongs, processedSfx, "Remote Playlist", "/remote", undefined, true);
+          loadedRemotePlaylist.current = {
+              masterPath,
+              loadRevision: playlistActions.getLoadRevision(),
+              session: remoteDownloadSession.current,
+          };
+          setAppMode('presentation');
+          setRemoteMasterPath(masterPath);
+      })();
+      remotePlaylistPending.current = pending;
+      return pending;
   }, [playlistActions, isAndroid]);
 
   const remoteMedia = <T extends Song | SfxItem>(items: T[]): T[] => items.map(item => {
@@ -983,7 +994,8 @@ const App: React.FC = () => {
       if (segment && Number.isFinite(position)) return getSfxRemaining(segment, position);
   }, [remoteSync.role, sfxPlayback, playlistState.sfxItems, remoteSfxDurations, sfxProgressMap]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+      remoteDownloadSession.current += 1;
       remoteCacheOwners.current.clear();
   }, [remoteSync.connectedIP, remoteSync.role]);
 
@@ -1003,15 +1015,7 @@ const App: React.FC = () => {
         setNetworkModalOpen(true); // Ensure modal is open to show progress
         
         const allItems = [...playlistState.songs.filter(song => song.type !== 'separator'), ...playlistState.sfxItems.filter(s => s && (s.path || s.url))];
-        const sourceByName = new Map<string, string>();
-        const collisions = new Set<string>();
-        for (const item of allItems) {
-            if (!item.originalFileName) continue;
-            const name = item.originalFileName.toLowerCase();
-            const source = item.path || '';
-            if (sourceByName.has(name) && sourceByName.get(name) !== source) collisions.add(name);
-            sourceByName.set(name, source);
-        }
+        const collisions = getRemoteAssetCollisions(allItems);
         const total = allItems.length + (remoteMasterPath ? 1 : 0);
         
         if (total === 0) {
@@ -1116,6 +1120,9 @@ const App: React.FC = () => {
         }
 
         // --- ANDROID LOGIC ---
+        const session = remoteDownloadSession.current;
+        const isCurrent = () => remoteDownloadSession.current === session;
+        const adapter = getAtzLoadAdapter(true);
         if (remoteMasterPath) {
             const playlistName = extractFileName(remoteMasterPath);
             setDownloadStatusText(`Scaricamento Playlist: ${playlistName}`);
@@ -1135,60 +1142,66 @@ const App: React.FC = () => {
             setDownloadProgress(Math.round((completed / total) * 100));
         }
 
-        for (const item of allItems) {
-            if (!item || !item.originalFileName) continue;
-            const fileName = item.originalFileName;
-            setDownloadStatusText(`${t.download_progress} ${fileName}`);
+        const result = await downloadRemoteAssets(allItems, {
+            masterPath: remoteMasterPath,
+            owners: remoteCacheOwners.current,
+            collisions,
+            isCurrent,
+            verify: async (fileName, expectedSize) => {
+                if (!adapter) return;
+                const file = { directory: Directory.External, path: `${ASSETS_FOLDER}/${fileName}` };
+                const { size, type, uri } = await Filesystem.stat(file);
+                if (type !== 'file' || size <= 0 || (expectedSize !== undefined && size !== expectedSize)) return;
+                const resolved = await resolveAtzPath({ kind: 'absolute', path: uri }, {}, adapter);
+                if (resolved.status === 'found' && resolved.readability === 'verified') return resolved.playbackUrl;
+            },
+            download: async (item, fileName) => {
+                const masterUrl = `http://${remoteSync.connectedIP}:8081/stream?path=${encodeURIComponent(item.path || '')}`;
+                const response = await fetch(masterUrl);
+                if (!response.ok) throw new Error('Server response ' + response.status);
+                const blob = await response.blob();
+                if (blob.size === 0) throw new Error('File scaricato vuoto');
+                const base64 = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve((reader.result as string).split(',')[1]);
+                    reader.onerror = () => reject(reader.error);
+                    reader.readAsDataURL(blob);
+                });
+                if (isCurrent()) await saveDownloadedAssetUniversal(fileName, base64);
+                return blob.size;
+            },
+            onItem: fileName => setDownloadStatusText(`${t.download_progress} ${fileName}`),
+            onProgress: () => setDownloadProgress(Math.round((++completed / total) * 100)),
+        });
 
-            try {
-                const cacheName = fileName.toLowerCase();
-                if (collisions.has(cacheName)) throw new Error('Nome file remoto ambiguo');
-                const owner = remoteAssetKey(item, remoteMasterPath);
-                const owned = remoteCacheOwners.current.get(cacheName) === owner;
-                let cacheVerified = false;
-                if (owned) {
-                    const adapter = getAtzLoadAdapter(true);
-                    try {
-                        const { uri } = await Filesystem.getUri({ directory: Directory.External, path: `${ASSETS_FOLDER}/${fileName}` });
-                        const result = adapter && await resolveAtzPath({ kind: 'absolute', path: uri }, {}, adapter);
-                        cacheVerified = result?.status === 'found' && result.readability === 'verified';
-                    } catch { /* An unavailable copy will be downloaded again. */ }
-                }
-                if (!cacheVerified) {
-                    remoteCacheOwners.current.delete(cacheName);
-                    const masterUrl = `http://${remoteSync.connectedIP}:8081/stream?path=${encodeURIComponent(item.path || "")}`;
-                    const response = await fetch(masterUrl);
-                    if (!response.ok) throw new Error("Server response " + response.status);
-                    const blob = await response.blob();
-                    const base64 = await new Promise<string>((resolve, reject) => {
-                        const reader = new FileReader();
-                        reader.onloadend = () => {
-                            const res = reader.result as string;
-                            const base64Raw = res.split(',')[1];
-                            resolve(base64Raw);
-                        };
-                        reader.onerror = reject;
-                        reader.readAsDataURL(blob);
-                    });
-                    await saveDownloadedAssetUniversal(fileName, base64);
-                    remoteCacheOwners.current.set(cacheName, owner);
-                }
-            } catch (e: any) {
-                console.error(`Error downloading ${fileName}`, e);
-                errors.push(`FILE: ${fileName}\nREMOTE PATH: ${item.path}\nERR: ${e.message}`);
+        if (result.urls.size > 0) {
+            // Apply after any playlist already being imported so its earlier probes cannot overwrite these URLs.
+            let pending = remotePlaylistPending.current;
+            while (pending && isCurrent()) {
+                await pending.catch(() => undefined);
+                if (pending === remotePlaylistPending.current) break;
+                pending = remotePlaylistPending.current;
             }
-            completed++;
-            setDownloadProgress(Math.round((completed / total) * 100));
+            const loaded = loadedRemotePlaylist.current;
+            if (isCurrent() && loaded?.session === session && loaded.masterPath === remoteMasterPath
+                && loaded.loadRevision === playlistActions.getLoadRevision()) {
+                playlistActions.updateRemoteAssetUrls(remoteMasterPath, result.urls);
+            }
+        }
+
+        for (const { item, fileName, error } of result.errors) {
+            console.error(`Error downloading ${fileName}`, error);
+            errors.push(`FILE: ${fileName}\nREMOTE PATH: ${item.path}\nERR: ${error instanceof Error ? error.message : String(error)}`);
         }
 
         setIsDownloading(false);
+        if (!isCurrent()) return;
         if (errors.length > 0) {
              setDownloadStatusText(`${t.download_error}: ${errors.length} files failed.`);
              setErrorDetails(errors);
              setShowErrorDialog(true);
         } else {
              setDownloadStatusText(t.download_complete);
-             handleReloadAssets();
         }
   };
 

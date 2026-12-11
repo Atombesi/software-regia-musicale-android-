@@ -6,6 +6,7 @@ import { ATZ_SLOT_COUNT, serializeAtz, type AtzScript } from '../utils/atzFormat
 import { Directory } from '@capacitor/filesystem';
 import { resolvedAtzFile } from '../utils/atzPlaylistLoad';
 import { mergeSavedAtzMedia, mergeSavedAtzScript, type AtzSaveSnapshot } from '../utils/atzPlaylistSave';
+import { applyRemoteAssetUrls } from '../utils/remoteAssetDownload';
 
 export const usePlaylistManager = () => {
     // --- STATE ---
@@ -155,6 +156,12 @@ export const usePlaylistManager = () => {
         });
     }, []);
 
+    const updateRemoteAssetUrls = useCallback((masterPath: string | undefined, urls: ReadonlyMap<string, string>) => {
+        if (urls.size === 0) return;
+        setSongs(previous => applyRemoteAssetUrls(previous, masterPath, urls));
+        setSfxItems(previous => applyRemoteAssetUrls(previous, masterPath, urls));
+    }, []);
+
     const nextSong = useCallback(() => {
         let nextIndex = currentIndex + 1;
         
@@ -246,6 +253,7 @@ export const usePlaylistManager = () => {
             deleteSong,
             reorderSongs,
             updateSfx,
+            updateRemoteAssetUrls,
             setCurrentIndex,
             nextSong,
             prevSong,

@@ -74,9 +74,22 @@ const NetworkModal: React.FC<NetworkModalProps> = ({
 
     if (!isOpen) return null;
 
+    const compactClient = isAndroidPlatform() && activeTab === 'client';
+    const connectedClient = sync.status === 'connected' && sync.role === 'slave';
+    const clientActions = (
+        <>
+            <button onClick={sync.disconnectFromMaster} className="flex-1 py-3 bg-red-900/30 hover:bg-red-900/50 text-red-400 border border-red-900 rounded-xl font-bold transition-all text-sm">
+                {t.btn_disconnect}
+            </button>
+            <button onClick={onClose} className="px-6 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl font-bold transition-colors border border-slate-700 text-sm">
+                {t.btn_close}
+            </button>
+        </>
+    );
+
     return (
-        <div className="fixed inset-0 z-[190] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-            <div className="bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl max-w-md w-full flex flex-col overflow-hidden max-h-[90vh] relative">
+        <div className={`fixed inset-0 z-[190] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200${compactClient ? ' landscape:py-2' : ''}`}>
+            <div className={`bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl max-w-md w-full flex flex-col overflow-hidden max-h-[90vh] relative${compactClient ? ' landscape:max-h-[calc(100dvh-1rem)]' : ''}`}>
                 
                 {/* --- ERROR DETAIL OVERLAY --- */}
                 {showErrorDialog && (
@@ -114,7 +127,7 @@ const NetworkModal: React.FC<NetworkModalProps> = ({
                 )}
 
                 {/* Header */}
-                <div className="p-4 border-b border-slate-800 flex items-center justify-between shrink-0 bg-slate-900">
+                <div className={`p-4 border-b border-slate-800 flex items-center justify-between shrink-0 bg-slate-900${compactClient ? ' landscape:py-2' : ''}`}>
                     <div className="flex items-center gap-3">
                         <div className="p-2 bg-indigo-500/10 rounded-full text-indigo-400">
                             <Wifi className="w-5 h-5" />
@@ -162,7 +175,7 @@ const NetworkModal: React.FC<NetworkModalProps> = ({
                 </div>
 
                 {/* Body */}
-                <div className="p-4 flex-1 bg-slate-900/50 overflow-y-auto custom-scrollbar">
+                <div className={`p-4 flex-1 bg-slate-900/50 overflow-y-auto custom-scrollbar${compactClient ? ' landscape:min-h-0 landscape:py-2' : ''}`}>
                     
                     {/* SERVER TAB */}
                     {activeTab === 'server' && (
@@ -281,12 +294,12 @@ const NetworkModal: React.FC<NetworkModalProps> = ({
 
                     {/* CLIENT TAB */}
                     {activeTab === 'client' && (
-                        <div className="flex flex-col gap-4 items-center text-center">
-                             <div className="flex items-center justify-center w-12 h-12 bg-slate-800 rounded-full mb-1">
-                                <Smartphone className="w-6 h-6 text-slate-500" />
+                        <div className={`flex flex-col gap-4 items-center text-center${compactClient ? ' landscape:gap-2.5' : ''}`}>
+                             <div className={`flex items-center justify-center w-12 h-12 bg-slate-800 rounded-full mb-1${compactClient ? ' landscape:w-9 landscape:h-9 landscape:mb-0' : ''}`}>
+                                <Smartphone className={`w-6 h-6 text-slate-500${compactClient ? ' landscape:w-5 landscape:h-5' : ''}`} />
                              </div>
                              
-                             <div className="w-full space-y-3">
+                             <div className={`w-full space-y-3${compactClient ? ' landscape:space-y-2' : ''}`}>
                                  <div>
                                      <label className="block text-left text-[10px] text-slate-500 font-bold uppercase mb-1.5">{t.client_ip_label}</label>
                                      <input 
@@ -337,8 +350,8 @@ const NetworkModal: React.FC<NetworkModalProps> = ({
                                  </div>
                              )}
 
-                             {sync.status === 'connected' && sync.role === 'slave' ? (
-                                 <div className="w-full flex flex-col gap-3">
+                             {connectedClient ? (
+                                 <div className={`w-full flex flex-col gap-3${compactClient ? ' landscape:gap-2' : ''}`}>
                                      {/* DEVICE NAME INFO */}
                                      <div className="bg-slate-800/30 rounded-lg p-2 border border-slate-700/50 flex items-center justify-center gap-2">
                                           <UserCircle className="w-4 h-4 text-emerald-400" />
@@ -361,7 +374,7 @@ const NetworkModal: React.FC<NetworkModalProps> = ({
 
                                      {/* DOWNLOAD SECTION (Only if tracks present) */}
                                      {songs.length > 0 && onDownloadRequest && (
-                                         <div className="bg-slate-800/50 rounded-xl p-3 border border-slate-700/50">
+                                         <div className={`bg-slate-800/50 rounded-xl p-3 border border-slate-700/50${compactClient ? ' landscape:py-2' : ''}`}>
                                               <p className="text-[10px] text-slate-500 mb-2 leading-tight">{t.download_info}</p>
                                               
                                               {isDownloading ? (
@@ -395,13 +408,8 @@ const NetworkModal: React.FC<NetworkModalProps> = ({
                                          </div>
                                      )}
 
-                                     <div className="flex gap-2 w-full mt-2">
-                                         <button onClick={sync.disconnectFromMaster} className="flex-1 py-3 bg-red-900/30 hover:bg-red-900/50 text-red-400 border border-red-900 rounded-xl font-bold transition-all text-sm">
-                                             {t.btn_disconnect}
-                                         </button>
-                                         <button onClick={onClose} className="px-6 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl font-bold transition-colors border border-slate-700 text-sm">
-                                             {t.btn_close}
-                                         </button>
+                                     <div className={`flex gap-2 w-full mt-2${compactClient ? ' landscape:hidden' : ''}`}>
+                                         {clientActions}
                                      </div>
                                  </div>
                              ) : (
@@ -419,6 +427,11 @@ const NetworkModal: React.FC<NetworkModalProps> = ({
                         </div>
                     )}
                 </div>
+                {compactClient && connectedClient && (
+                    <div className="hidden landscape:flex shrink-0 gap-2 px-4 py-2 border-t border-slate-800 bg-slate-900">
+                        {clientActions}
+                    </div>
+                )}
             </div>
         </div>
     );
