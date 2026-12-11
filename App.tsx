@@ -26,6 +26,7 @@ import { useShowLogger } from './hooks/useShowLogger';
 import { useRemoteSync } from './hooks/useRemoteSync'; 
 import { writeTextFile, readTextFile, addPlaylistToHistory, saveDownloadedAssetUniversal } from './utils/filesystemUtils'; 
 import { sfxFileIsMissing, sfxIsPlayable, trackIsPlayable } from './utils/mediaAvailability';
+import { windowsAudioSelection } from './utils/windowsAudioSelection';
 import { ATZ_PATH_KIND, atzCurrentSavePath, fileReference, parseAtz, type AtzScript, type ParsedAtz } from './utils/atzFormat';
 import { ATZ_RESOLUTION, describeAtzLoadIssue, getAtzLoadAdapter, getAtzLoadContext, resolvedAtzFile, resolvePlaylistForLoad } from './utils/atzPlaylistLoad';
 import { resolveAtzPath } from './utils/atzPathResolver';
@@ -301,6 +302,7 @@ const App: React.FC = () => {
   const waveSeekRequestRef = useRef<number | null>(null);
   const localSaveBtnRef = useRef<HTMLButtonElement>(null);
   const windowsFileInputRef = useRef<HTMLInputElement>(null); 
+  const windowsTrackBatchId = useRef(0);
   
   const editingTarget = editingSfxIndex !== null 
       ? playlistState.sfxItems[editingSfxIndex] 
@@ -1582,6 +1584,8 @@ const App: React.FC = () => {
       if (!isAndroid && (target === 'track' || target === 'sfx' || target === 'relink')) {
           setPickerState({ isOpen: false, target, index }); 
           if (windowsFileInputRef.current) {
+              // The native dialog reads this property immediately on click.
+              windowsFileInputRef.current.multiple = target === 'track';
               windowsFileInputRef.current.value = ''; 
               windowsFileInputRef.current.click();
           }
@@ -1590,13 +1594,13 @@ const App: React.FC = () => {
       }
   };
 
-  const handlePickerSelect = (fileInfo: FileInfo, resolvedUrl: string, fullPath: string) => {
+  const handlePickerSelect = (fileInfo: FileInfo, resolvedUrl: string, fullPath: string, trackId?: string) => {
       const target = pickerState.target;
       const index = pickerState.index;
       if (target === 'save' || target === 'save_config') return;
       if (target === 'track') {
           const newSong: Song = { 
-              id: `added-${Date.now()}`, 
+              id: trackId ?? `added-${Date.now()}`,
               title: removeExtension(fileInfo.name), 
               url: resolvedUrl, 
               path: fullPath,
@@ -1635,15 +1639,18 @@ const App: React.FC = () => {
   };
 
   const handleWindowsFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (e.target.files && e.target.files.length > 0) {
-          const file = e.target.files[0];
+      const input = e.currentTarget;
+      if (!input.files?.length) return;
+      const files = windowsAudioSelection(input.files, pickerState.target);
+      const batchId = files.length > 1 ? `added-${Date.now()}-batch-${++windowsTrackBatchId.current}` : undefined;
+      files.forEach((file, index) => {
           const electronPath = (file as any).path;
           const fullPath = electronPath || file.name;
           const url = electronPath ? `file:///${electronPath.replace(/\\/g, '/')}` : URL.createObjectURL(file);
           const fileInfo: FileInfo = { name: file.name, type: 'file', size: file.size, mtime: file.lastModified, uri: '' };
-          handlePickerSelect(fileInfo, url, fullPath);
-          e.target.value = ''; 
-      }
+          handlePickerSelect(fileInfo, url, fullPath, batchId ? `${batchId}-${index}` : undefined);
+      });
+      input.value = '';
   };
 
   const handleRequestSavePlaylist = () => {
