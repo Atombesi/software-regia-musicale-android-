@@ -16,7 +16,7 @@ interface SfxPadProps {
     onClose: () => void;
     isAndroid: boolean;
     isPadForced?: boolean;
-    getSfxProgress?: (index: number) => number;
+    getSfxRemaining?: (index: number) => { seconds: number; percent: number } | undefined;
     sfxDurations?: { [index: number]: number };
 }
 
@@ -53,7 +53,7 @@ export const SfxPad: React.FC<SfxPadProps> = ({
     onClose,
     isAndroid,
     isPadForced,
-    getSfxProgress,
+    getSfxRemaining,
     sfxDurations = {}
 }) => {
     const t = translations[language];
@@ -101,17 +101,9 @@ export const SfxPad: React.FC<SfxPadProps> = ({
                         const activeStyle = isPlaying ? `${PAD_OPACITY.active} border-4 border-white shadow-[0_0_20px_rgba(255,255,255,0.4)]` : `${PAD_OPACITY.inactiveReady} border-2 border-transparent hover:opacity-100 hover:border-white/20`;
                         const emptyStyle = (!hasUrl) ? (hasLabel ? 'opacity-40 border-slate-700 bg-slate-900 border-2 border-dashed' : `${PAD_OPACITY.inactiveEmpty} border-transparent hover:opacity-20 hover:border-transparent`) : '';
                         
-                        let progressMsg = '';
-                        let progressPct = 0;
-                        if (isPlaying && getSfxProgress && sfxDurations[idx]) {
-                            const prog = getSfxProgress(idx);
-                            const dur = sfxDurations[idx];
-                            if (dur > 0) {
-                                progressPct = Math.min(100, Math.max(0, ((dur - prog) / dur) * 100));
-                                const left = dur - prog;
-                                progressMsg = '-' + formatTimeDetail(Math.max(0, left));
-                            }
-                        }
+                        const remaining = isPlaying ? getSfxRemaining?.(idx) : undefined;
+                        const progressPct = remaining?.percent ?? 0;
+                        const progressMsg = remaining ? '-' + formatTimeDetail(remaining.seconds) : '';
 
                         return (
                             <button
