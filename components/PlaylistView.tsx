@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { Song, AppMode, Language } from '../types';
 import { Music2, PlayCircle, PauseCircle, Upload, Disc, Check, Edit3, MonitorPlay, RotateCcw, Save, Scissors, Wind, SignalHigh, GripVertical, Plus, AlertTriangle, Activity, Trash2, FileSignature, Info, ChevronUp, ChevronDown, StickyNote, Minimize2, Maximize2, FilePenLine, FileText, MessageSquare, Timer, Divide, Pin, Grid } from 'lucide-react';
 import { trackIsPlayable } from '../utils/mediaAvailability';
+import { isElectron } from '../utils/platformUtils';
 import { translations } from '../translations';
 
 interface PlaylistViewProps {
@@ -303,11 +304,16 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
       onSongSelect(index);
   };
 
+  const windowsDesktop = !isAndroid && typeof navigator !== 'undefined' && isElectron() && /Windows NT/i.test(navigator.userAgent);
+  const windowsEditing = windowsDesktop && appMode === 'editing';
+  const modeLabel = appMode === 'editing' ? t.mode_editing : t.mode_live;
+  const destinationLabel = appMode === 'editing' ? 'LIVE' : 'EDIT';
+
   return (
     <div className={`flex flex-col h-full bg-slate-900/50 backdrop-blur-sm transition-colors duration-500 border-r border-slate-800 ${readOnly ? 'pointer-events-none' : ''}`}>
       
       {/* HEADER */}
-      <div className="shrink-0 p-4 border-b border-slate-800 bg-slate-900/95 z-10 flex flex-col gap-2">
+      <div className={`shrink-0 p-4 border-b border-slate-800 z-10 flex flex-col gap-2 ${windowsEditing ? 'bg-[#42301C]' : 'bg-slate-900/95'}`}>
         <div className="flex items-center justify-between">
              <div className="flex items-center gap-2">
                  {readOnly ? (
@@ -320,14 +326,14 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                          <button 
                             onClick={onRequestModeChange}
                             className={`flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all ${
-                                appMode === 'editing' 
+                                appMode === 'editing' && !windowsDesktop
                                     ? 'bg-amber-500/20 border-amber-500 text-amber-400' 
                                     : 'bg-emerald-500/20 border-emerald-500 text-emerald-400'
                             }`}
                          >
                             {appMode === 'editing' ? <Edit3 className="w-4 h-4"/> : <MonitorPlay className="w-4 h-4"/>}
-                            <span className="text-xs font-bold uppercase tracking-wider">
-                                {appMode === 'editing' ? t.mode_editing : t.mode_live}
+                            <span className={`text-xs font-bold uppercase tracking-wider${windowsDesktop ? ' whitespace-nowrap' : ''}`}>
+                                {windowsDesktop ? `GOTO ${destinationLabel}` : modeLabel}
                             </span>
                          </button>
                          
@@ -389,7 +395,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                          {appMode === 'editing' && (
                             <button
                                 onClick={onOpenInfo}
-                                className="p-1.5 rounded-full transition-colors border bg-slate-800 border-slate-600 text-slate-500 hover:text-white hover:border-slate-400"
+                                className={`p-1.5 rounded-full transition-colors border bg-slate-800 border-slate-600 hover:text-white hover:border-slate-400 ${windowsEditing ? 'text-slate-300' : 'text-slate-500'}`}
                                 title={t.info_credits}
                             >
                                 <Info className="w-4 h-4" />
@@ -418,7 +424,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                          )}
 
                          {!isAndroid && appVersion && (
-                             <div className="text-[9px] font-bold text-slate-600 select-none shrink-0 ml-2 border border-slate-700/50 px-1.5 py-0.5 rounded">
+                             <div className={`text-[9px] font-bold select-none shrink-0 ml-2 border px-1.5 py-0.5 rounded ${windowsEditing ? 'text-amber-100 border-amber-200/40' : 'text-slate-600 border-slate-700/50'}`}>
                                  {appVersion}
                              </div>
                          )}
@@ -459,7 +465,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
 
         <div className="flex items-center justify-between px-1">
             {playlistFileName ? (
-                <div className="text-[10px] font-mono text-slate-500 truncate select-all" title={playlistFileName}>
+                <div className={`text-[10px] font-mono truncate select-all ${windowsEditing ? 'text-amber-100' : 'text-slate-500'}`} title={playlistFileName}>
                     {playlistFileName}
                 </div>
             ) : <div />}
@@ -467,7 +473,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
 
         <div className="flex items-center justify-between min-h-[32px]">
             <div className="flex items-center gap-4">
-                <h2 className="text-sm font-semibold text-slate-500 flex items-center gap-2">
+                <h2 className={`text-sm font-semibold flex items-center gap-2 ${windowsEditing ? 'text-amber-100' : 'text-slate-500'}`}>
                     <Music2 className="w-4 h-4" />
                     {appMode === 'editing' ? (
                         <span>{totalAudioTracks} {t.tracks}</span>
