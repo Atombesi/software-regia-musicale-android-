@@ -1,11 +1,12 @@
 
-import React, { useState, useCallback, useRef, useEffect } from 'react';
+import React, { useState, useCallback, useRef, useEffect, useLayoutEffect } from 'react';
 import { Song, SfxItem, AppMode, Language } from './types';
 import FileLoader from './components/FileLoader';
 import PlaylistView from './components/PlaylistView';
 import PlayerControls from './components/PlayerControls';
 import Waveform from './components/Waveform';
 import SfxEditor, { type SfxEditorHandle } from './components/SfxEditor';
+import SfxPlaybackIndicator from './components/SfxPlaybackIndicator';
 import NotesPanel from './components/NotesPanel';
 import { AlertTriangle, Scissors, Zap, Wind, MapPin, Save, RefreshCcw, Plus, Minus, PlayCircle, PauseCircle, StickyNote, Edit2, X, Pause, SignalHigh, GripVertical, Wifi, Phone, PhoneCall, PhoneIncoming, Send, Volume2, Play, Type } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
@@ -27,6 +28,7 @@ import { useShowLogger } from './hooks/useShowLogger';
 import { useRemoteSync } from './hooks/useRemoteSync'; 
 import { writeTextFile, readTextFile, addPlaylistToHistory, saveDownloadedAssetUniversal } from './utils/filesystemUtils'; 
 import { sfxFileIsMissing, sfxIsPlayable, trackIsPlayable } from './utils/mediaAvailability';
+import { getSfxRemaining, getSfxSegment, releaseSfxAudio, SfxPlayback, startPlaybackStateBroadcast } from './utils/sfxPlayback';
 import { windowsAudioSelection } from './utils/windowsAudioSelection';
 import { ATZ_PATH_KIND, atzCurrentSavePath, fileReference, parseAtz, type AtzScript, type ParsedAtz } from './utils/atzFormat';
 import { ATZ_RESOLUTION, describeAtzLoadIssue, getAtzLoadAdapter, getAtzLoadContext, resolvedAtzFile, resolvePlaylistForLoad } from './utils/atzPlaylistLoad';
@@ -167,46 +169,63 @@ const App: React.FC = () => {
   const [isCompactView, setIsCompactView] = useState(false);
   const [activeSfxIndices, setActiveSfxIndices] = useState<Set<number>>(new Set());
   const [sfxProgressMap, setSfxProgressMap] = useState<{[index: number]: number}>({});
-  const activeSfxAudioRefs = useRef<{[index: number]: HTMLAudioElement}>({});
   const [sfxMasterVolume, setSfxMasterVolume] = useState<number>(1.0);
-  const sfxMasterVolumeRef = useRef(1.0);
-  useEffect(() => { sfxMasterVolumeRef.current = sfxMasterVolume; }, [sfxMasterVolume]);
-
-  const getSfxProgress = useCallback((idx: number) => {
-      // Direct DOM read for smooth local playback, fallback to synced state
-      if (activeSfxAudioRefs.current[idx]) {
-          return activeSfxAudioRefs.current[idx].currentTime;
-      }
-      return sfxProgressMap[idx] || 0;
-  }, [sfxProgressMap]);
-
   const [sfxDurations, setSfxDurations] = useState<{ [index: number]: number }>({});
+  const [remoteSfxDurations, setRemoteSfxDurations] = useState<{ [index: number]: number }>({});
+  const [sfxPlayback] = useState(() => new SfxPlayback({
+      onActive: (index, active) => setActiveSfxIndices(previous => {
+          const next = new Set(previous);
+          if (active) next.add(index);
+          else next.delete(index);
+          return next;
+      }),
+      onDuration: (index, duration) => setSfxDurations(previous => ({ ...previous, [index]: duration })),
+      onError: (index, error) => console.error(`SFX ${index + 1} error`, error),
+  }));
+  const sfxLoadRevision = playlistActions.getLoadRevision();
+  useLayoutEffect(() => () => sfxPlayback.stopAll(), [sfxPlayback, sfxLoadRevision]);
+
+  const sfxUrls = JSON.stringify(playlistState.sfxItems.map(item => item?.url || ''));
   
   useEffect(() => {
+      const urls: string[] = JSON.parse(sfxUrls);
+      let cancelled = false;
+      let cancelProbe: (() => void) | undefined;
+      setSfxDurations({});
       const loadMetadataSequentially = async () => {
-          for (let idx = 0; idx < playlistState.sfxItems.length; idx++) {
-              const sfx = playlistState.sfxItems[idx];
-              if (sfx && sfx.url) {
-                  try {
-                      await new Promise<void>((resolve) => {
-                          const audio = new Audio(sfx.url);
-                          audio.onloadedmetadata = () => {
-                              setSfxDurations(prev => ({ ...prev, [idx]: audio.duration }));
-                              resolve();
-                          };
-                          audio.onerror = () => resolve(); // on error continue
-                          // Timeout to avoid hanging
-                          setTimeout(resolve, 1000);
-                      });
-                  } catch (e) {
-                      console.error("Metadata load error", e);
-                  }
-              }
+          for (const [index, url] of urls.entries()) {
+              if (cancelled) break;
+              if (!url) continue;
+              await new Promise<void>(resolve => {
+                  const audio = new Audio();
+                  const finish = () => {
+                      clearTimeout(timeout);
+                      audio.onloadedmetadata = null;
+                      audio.onerror = null;
+                      cancelProbe = undefined;
+                      releaseSfxAudio(audio);
+                      resolve();
+                  };
+                  const timeout = setTimeout(finish, 1000);
+                  cancelProbe = finish;
+                  audio.onloadedmetadata = () => {
+                      const duration = audio.duration;
+                      if (Number.isFinite(duration)) setSfxDurations(previous => ({ ...previous, [index]: duration }));
+                      finish();
+                  };
+                  audio.onerror = finish;
+                  audio.preload = 'metadata';
+                  audio.src = url;
+              });
           }
       };
-      // Give a tiny delay to not clog UI thread immediately on load
-      setTimeout(loadMetadataSequentially, 500);
-  }, [playlistState.sfxItems]);
+      const delay = setTimeout(() => void loadMetadataSequentially(), 500);
+      return () => {
+          cancelled = true;
+          clearTimeout(delay);
+          cancelProbe?.();
+      };
+  }, [sfxUrls, sfxLoadRevision]);
 
   const [lastExplorerPath, setLastExplorerPath] = useState<string>('');
 
@@ -652,14 +671,8 @@ const App: React.FC = () => {
 
   const handleSfxMasterVolumeChange = useCallback((vol: number) => {
       setSfxMasterVolume(vol);
-      Object.keys(activeSfxAudioRefs.current).forEach(key => {
-          const idx = parseInt(key);
-          const item = playlistState.sfxItems[idx];
-          if (item && activeSfxAudioRefs.current[idx]) {
-              activeSfxAudioRefs.current[idx].volume = (item.customGain || 1) * vol;
-          }
-      });
-  }, [playlistState.sfxItems]);
+      sfxPlayback.setMasterGain(vol);
+  }, [sfxPlayback]);
 
   const performReset = useCallback((source: 'local' | 'remote' = 'local') => {
       playlistActions.resetShow();
@@ -698,43 +711,15 @@ const App: React.FC = () => {
           else performPlay(source);
           return;
       }
-      if (activeSfxAudioRefs.current[index]) {
-          const audio = activeSfxAudioRefs.current[index];
-          audio.pause();
-          audio.currentTime = 0;
-          delete activeSfxAudioRefs.current[index];
-          setActiveSfxIndices(prev => {
-              const next = new Set(prev);
-              next.delete(index);
-              return next;
-          });
-          return;
-      }
+      if (sfxPlayback.stop(index)) return;
       const item = sfxItemsRef.current[index];
       if (item && sfxIsPlayable(item)) {
           if (appMode === 'presentation') {
                logEvent(`Esecuzione effetto ${index + 1}`, `${item.label}; ${getTrackDetails(item)}`, false, source === 'remote' ? "[client]" : "");
           }
-          const audio = new Audio(item.url);
-          audio.onloadedmetadata = () => {
-              setSfxDurations(prev => ({ ...prev, [index]: audio.duration }));
-          };
-          audio.volume = (item.customGain || 1) * sfxMasterVolumeRef.current;
-          if (item.trimStart) audio.currentTime = item.trimStart;
-          audio.onended = () => {
-              delete activeSfxAudioRefs.current[index];
-              setActiveSfxIndices(prev => {
-                  const next = new Set(prev);
-                  next.delete(index);
-                  return next;
-              });
-          };
-          audio.play().then(() => {
-              activeSfxAudioRefs.current[index] = audio;
-              setActiveSfxIndices(prev => new Set(prev).add(index));
-          }).catch(e => console.error("SFX Error", e));
+          sfxPlayback.start(index, item);
       }
-  }, [editingSfxIndex, playerState.isPlaying, performPause, performPlay, appMode, logEvent]);
+  }, [editingSfxIndex, playerState.isPlaying, performPause, performPlay, appMode, logEvent, sfxPlayback]);
 
   const handleRemoteCommand = useCallback((cmd: any) => {
       if (cmd.type === 'PLAY') performPlay('remote');
@@ -858,7 +843,7 @@ const App: React.FC = () => {
           setSfxProgressMap(state.sfxProgress);
       }
       if (state.sfxDurations !== undefined) {
-          setSfxDurations(prev => ({...prev, ...state.sfxDurations}));
+          setRemoteSfxDurations(state.sfxDurations);
       }
 
       audioControls.updateState({
@@ -956,44 +941,47 @@ const App: React.FC = () => {
       }
   }, [remoteSync.status]);
   
-  // --- MASTER BROADCAST LOOP ---
+  // Keep the 200 ms timer independent of music time updates and take a fresh snapshot at each tick.
+  const broadcastPlaybackState = useRef(() => {});
+  useLayoutEffect(() => {
+      broadcastPlaybackState.current = () => {
+          const currentDuration = showStartTimeRef.current
+              ? (showEndTime || Date.now()) - showStartTimeRef.current
+              : null;
+          const sfxProgress: { [index: number]: number } = {};
+          for (const index of activeSfxIndices) {
+              const position = sfxPlayback.getPosition(index);
+              if (position !== undefined) sfxProgress[index] = position;
+          }
+          remoteSync.broadcastState({
+              currentTime: playerState.currentTime,
+              isPlaying: playerState.isPlaying,
+              currentIndex: playlistState.currentIndex,
+              volume: playerState.volume,
+              appMode,
+              showDuration: currentDuration,
+              isShowEnded: !!showEndTime,
+              fadeDuration: globalFadeDuration,
+              isFading: playerState.isFading,
+              sfxMasterVolume,
+              activeSfxIndices: Object.keys(sfxProgress).map(Number),
+              sfxProgress,
+              sfxDurations,
+          });
+      };
+  });
   useEffect(() => {
-      if (remoteSync.role === 'master') {
-          const interval = setInterval(() => {
-              // Calculate Duration to send to clients
-              const currentDuration = showStartTimeRef.current 
-                  ? (showEndTime || Date.now()) - showStartTimeRef.current 
-                  : null;
+      if (remoteSync.role !== 'master') return;
+      return startPlaybackStateBroadcast(() => broadcastPlaybackState.current());
+  }, [remoteSync.role]);
 
-              // Extract SFX Progress
-              const sfxProg: { [index: number]: number } = {};
-              activeSfxIndices.forEach(idx => {
-                  if (activeSfxAudioRefs.current[idx]) {
-                      sfxProg[idx] = activeSfxAudioRefs.current[idx].currentTime;
-                  }
-              });
-
-              remoteSync.broadcastState({
-                  currentTime: playerState.currentTime,
-                  isPlaying: playerState.isPlaying,
-                  currentIndex: playlistState.currentIndex,
-                  volume: playerState.volume, 
-                  appMode: appMode,
-                  // SYNC INFO
-                  showDuration: currentDuration,
-                  isShowEnded: !!showEndTime,
-                  // SYNC FADE INFO (NEW)
-                  fadeDuration: globalFadeDuration,
-                  isFading: playerState.isFading,
-                  sfxMasterVolume: sfxMasterVolume,
-                  activeSfxIndices: Array.from(activeSfxIndices),
-                  sfxProgress: sfxProg,
-                  sfxDurations: sfxDurations
-              });
-          }, 200); 
-          return () => clearInterval(interval);
-      }
-  }, [remoteSync.role, remoteSync.clientCount, playerState.isPlaying, playerState.currentTime, playerState.volume, playlistState.currentIndex, appMode, showEndTime, globalFadeDuration, playerState.isFading, sfxMasterVolume, activeSfxIndices, sfxDurations]);
+  const readSfxRemaining = useCallback((index: number) => {
+      if (remoteSync.role !== 'slave') return sfxPlayback.getRemaining(index);
+      const item = playlistState.sfxItems[index];
+      const position = sfxProgressMap[index];
+      const segment = item && getSfxSegment(item, remoteSfxDurations[index]);
+      if (segment && Number.isFinite(position)) return getSfxRemaining(segment, position);
+  }, [remoteSync.role, sfxPlayback, playlistState.sfxItems, remoteSfxDurations, sfxProgressMap]);
 
   useEffect(() => {
       remoteCacheOwners.current.clear();
@@ -1539,6 +1527,7 @@ const App: React.FC = () => {
         AppGlobals.Playlistpath = "";
     }
     AppGlobals.PlaylistLog = AppGlobals.Playlistpath + "Log_" + AppGlobals.Playlistfilename;
+    sfxPlayback.stopAll();
     playlistActions.loadPlaylist(newSongs, newSfx, fileName, path, directory, fromDisk, script);
     const revision = playlistActions.getLoadRevision();
     if (remoteSync.role === 'master' && remoteSync.clientCount > 0) {
@@ -2421,6 +2410,7 @@ const App: React.FC = () => {
                                 const isPlaying = activeSfxIndices.has(idx); 
                                 const isEditingThis = useDedicatedSfxEditor ? isDedicatedSfxOpen && selectedSfxIndex === idx : editingSfxIndex === idx;
                                 const hasFile = sfx && sfxIsPlayable(sfx);
+                                const showPlaybackIndicator = useDedicatedSfxEditor && isPlaying && hasFile;
                                 const missingFile = sfxFileIsMissing(sfx);
                                 const hasGain = sfx && sfx.customGain !== 1.0;
                                 const hasCuts = sfx && ((sfx.trimStart && sfx.trimStart > 0) || (sfx.trimEnd && sfx.trimEnd > 0));
@@ -2430,6 +2420,7 @@ const App: React.FC = () => {
                                         key={idx}
                                         role="button"
                                         tabIndex={0}
+                                        title={showPlaybackIndicator ? sfx?.label || `SFX ${idx + 1}` : undefined}
                                         onClick={() => requestSfxPlay(idx, true)}
                                         className={`relative group rounded-xl border-2 flex flex-col items-center justify-center p-2 transition-all cursor-pointer active:scale-95 shadow-lg
                                             ${scriptPanelOpen && appMode === 'presentation' ? 'w-full h-20 shrink-0' : (isCompactView && appMode === 'presentation' ? 'w-24 h-12' : 'h-20')} 
@@ -2449,6 +2440,7 @@ const App: React.FC = () => {
                                         )}
                                         {hasFile ? (
                                             <>
+                                                {showPlaybackIndicator ? <SfxPlaybackIndicator index={idx} read={readSfxRemaining} /> : (
                                                 <div className="flex items-center gap-2 mb-1">
                                                     <div className={`rounded-full flex items-center justify-center transition-colors 
                                                         ${isCompactView && appMode === 'presentation' ? 'w-4 h-4' : 'w-6 h-6'}
@@ -2463,12 +2455,13 @@ const App: React.FC = () => {
                                                         </div>
                                                     )}
                                                 </div>
-                                                {sfxDurations[idx] && (
+                                                )}
+                                                {!showPlaybackIndicator && sfxDurations[idx] && (
                                                     <div className="absolute bottom-1 right-1 md:bottom-1 md:right-2 text-[9px] md:text-[10px] font-mono text-slate-500 z-10 pointer-events-none">
                                                         {formatTimeDetail(sfxDurations[idx])}
                                                     </div>
                                                 )}
-                                                <span className={`font-bold truncate w-full text-center pointer-events-none ${isCompactView && appMode === 'presentation' ? 'text-[10px] leading-none' : 'text-xs'} ${isPlaying ? 'text-lime-400' : (isEditingThis ? 'text-indigo-300' : 'text-white')}`}>{sfx.label || `SFX ${idx+1}`}</span>
+                                                <span className={`font-bold truncate w-full text-center pointer-events-none ${showPlaybackIndicator ? 'text-lime-100' : isPlaying ? 'text-lime-400' : (isEditingThis ? 'text-indigo-300' : 'text-white')} ${isCompactView && appMode === 'presentation' ? 'text-[10px] leading-none' : 'text-xs'}`}>{sfx.label || `SFX ${idx+1}`}</span>
                                                 {appMode === 'editing' && (
                                                     <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                                                         <div 
@@ -2776,8 +2769,8 @@ const App: React.FC = () => {
               onClose={() => setIsSfxPadMode(false)}
               isAndroid={isAndroid}
               isPadForced={isPadForced}
-              getSfxProgress={getSfxProgress}
-              sfxDurations={sfxDurations}
+              getSfxRemaining={readSfxRemaining}
+              sfxDurations={remoteSync.role === 'slave' ? { ...sfxDurations, ...remoteSfxDurations } : sfxDurations}
           />
       )}
     </div>
