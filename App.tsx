@@ -5,6 +5,7 @@ import FileLoader from './components/FileLoader';
 import PlaylistView from './components/PlaylistView';
 import PlayerControls from './components/PlayerControls';
 import Waveform from './components/Waveform';
+import SfxEditor, { type SfxEditorHandle } from './components/SfxEditor';
 import NotesPanel from './components/NotesPanel';
 import { AlertTriangle, Scissors, Zap, Wind, MapPin, Save, RefreshCcw, Plus, Minus, PlayCircle, PauseCircle, StickyNote, Edit2, X, Pause, SignalHigh, GripVertical, Wifi, Phone, PhoneCall, PhoneIncoming, Send, Volume2, Play, Type } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
@@ -157,7 +158,8 @@ const App: React.FC = () => {
   const { state: playlistState, actions: playlistActions } = usePlaylistManager();
 
   // EDITING STATE
-  const [editingSfxIndex, setEditingSfxIndex] = useState<number | null>(null);
+  const [selectedSfxIndex, setEditingSfxIndex] = useState<number | null>(null);
+  const sfxEditorRef = useRef<SfxEditorHandle>(null);
   const [playbackSource, setPlaybackSource] = useState<'html5' | 'waveform'>('html5');
   const [appMode, setAppMode] = useState<AppMode>('editing');
   const [showWaveform, setShowWaveform] = useState(true); 
@@ -304,6 +306,12 @@ const App: React.FC = () => {
   const windowsFileInputRef = useRef<HTMLInputElement>(null); 
   const windowsTrackBatchId = useRef(0);
   
+  const useDedicatedSfxEditor = !isAndroidPlatform() && isElectron() && /Windows NT/i.test(navigator.userAgent);
+  const editingSfxIndex = useDedicatedSfxEditor ? null : selectedSfxIndex;
+  const dedicatedSfx = useDedicatedSfxEditor && appMode === 'editing' && selectedSfxIndex !== null
+      ? playlistState.sfxItems[selectedSfxIndex]
+      : undefined;
+  const isDedicatedSfxOpen = Boolean(dedicatedSfx && sfxIsPlayable(dedicatedSfx));
   const editingTarget = editingSfxIndex !== null 
       ? playlistState.sfxItems[editingSfxIndex] 
       : playlistState.songs[playlistState.currentIndex];
@@ -1371,9 +1379,9 @@ const App: React.FC = () => {
           if (!item || !item.url) {
               handleOpenPicker('sfx', index);
               return;
-          } else if (!forcePlay) {
+          } else if (!forcePlay && !useDedicatedSfxEditor) {
               setEditingSfxIndex(index);
-              performStop('local'); 
+              performStop('local');
               return;
           }
       }
@@ -1385,14 +1393,35 @@ const App: React.FC = () => {
       }
   };
 
+  const confirmSfxNavigation = (action: () => void) => {
+      if (!sfxEditorRef.current?.hasPendingChanges()) {
+          action();
+          return;
+      }
+      setConfirmModal({
+          isOpen: true,
+          title: language === 'it' ? 'Modifiche SFX non salvate' : 'Unsaved SFX changes',
+          message: language === 'it' ? 'Vuoi scartare le modifiche allo slot SFX?' : 'Discard the changes to this SFX slot?',
+          confirmText: language === 'it' ? 'Scarta' : 'Discard',
+          cancelText: t.btn_cancel,
+          action: () => {
+              setConfirmModal(previous => ({ ...previous, isOpen: false }));
+              action();
+          },
+      });
+  };
+
   const requestSongSelect = (idx: number) => {
       if (isControlsDisabled) return; // BLOCKED
-      if (remoteSync.role === 'slave') remoteSync.sendMasterCommand({ type: 'SELECT_SONG', index: idx });
-      else {
-          playlistActions.setCurrentIndex(idx); 
-          setEditingSfxIndex(null); 
-          performPause('local'); 
-      }
+      confirmSfxNavigation(() => {
+          if (useDedicatedSfxEditor) setEditingSfxIndex(null);
+          if (remoteSync.role === 'slave') remoteSync.sendMasterCommand({ type: 'SELECT_SONG', index: idx });
+          else {
+              playlistActions.setCurrentIndex(idx);
+              setEditingSfxIndex(null);
+              performPause('local');
+          }
+      });
   };
 
   const requestReset = () => {
@@ -1779,7 +1808,7 @@ const App: React.FC = () => {
     });
   };
 
-  const handleModeChangeRequest = () => {
+  const changeMode = () => {
     const targetMode = appMode === 'editing' ? 'presentation' : 'editing';
     const isSwitchToLive = targetMode === 'presentation';
 
@@ -1810,6 +1839,8 @@ const App: React.FC = () => {
     // Resize trigger for Waveform
     setTimeout(() => { window.dispatchEvent(new Event('resize')); }, 300);
   };
+
+  const handleModeChangeRequest = () => confirmSfxNavigation(changeMode);
 
   const handleOpenRawEditor = () => {
      setRawEditorOpen(true);
@@ -1915,7 +1946,7 @@ const App: React.FC = () => {
          cancelText: t.btn_cancel,
          action: () => {
              playlistActions.updateSfx(index, undefined);
-             if (editingSfxIndex === index) setEditingSfxIndex(null);
+             if (selectedSfxIndex === index) setEditingSfxIndex(null);
              setConfirmModal(prev => ({ ...prev, isOpen: false }));
          }
      });
@@ -2019,13 +2050,13 @@ const App: React.FC = () => {
                 showErrorDialog={showErrorDialog}
                 onDownloadRequest={handleDownloadMedia}
                 onCloseErrorDialog={() => setShowErrorDialog(false)}
-                onExecuteShowRequest={() => {
+                onExecuteShowRequest={() => confirmSfxNavigation(() => {
                     remoteSync.broadcastCommand({ type: 'EXECUTE_SHOW' });
                     setAppMode('presentation');
                     setNetworkModalOpen(false);
                     setEditingSfxIndex(null);
                     setPlaybackSource('html5');
-                }}
+                })}
             />
             <SettingsModal 
                 isOpen={settingsModalOpen} 
@@ -2206,7 +2237,26 @@ const App: React.FC = () => {
                     </div>
                 )}
 
-                <div className={`${waveformHeightClass} shrink-0 border-b border-slate-800 relative bg-black/40 transition-[height] duration-300 overflow-hidden`}>
+                {dedicatedSfx && selectedSfxIndex !== null && isDedicatedSfxOpen && (
+                    <SfxEditor
+                        ref={sfxEditorRef}
+                        key={`${selectedSfxIndex}:${dedicatedSfx.id}:${dedicatedSfx.url}`}
+                        index={selectedSfxIndex}
+                        item={dedicatedSfx}
+                        language={language}
+                        disabled={isControlsDisabled}
+                        onSave={(changes) => {
+                            const data = { ...dedicatedSfx, ...changes };
+                            playlistActions.updateSfx(selectedSfxIndex, data);
+                            if (remoteSync.role === 'slave') {
+                                remoteSync.sendMasterCommand({ type: 'UPDATE_SONG', index: selectedSfxIndex, isSfx: true, data });
+                            }
+                            setEditingSfxIndex(null);
+                        }}
+                        onExit={() => setEditingSfxIndex(null)}
+                    />
+                )}
+                <div className={`${waveformHeightClass} shrink-0 border-b border-slate-800 relative bg-black/40 transition-[height] duration-300 overflow-hidden${isDedicatedSfxOpen ? ' hidden' : ''}`}>
                     {showWaveform ? (
                         <Waveform 
                             url={editingTarget?.url || ''}
@@ -2234,7 +2284,7 @@ const App: React.FC = () => {
                 </div>
 
                 {(!isCompactView || appMode === 'editing') && (
-                    <div className="shrink-0 p-3 border-b border-slate-800 bg-slate-800/20 flex flex-col gap-2">
+                    <div className={`shrink-0 p-3 border-b border-slate-800 bg-slate-800/20 ${isDedicatedSfxOpen ? 'hidden' : 'flex'} flex-col gap-2`}>
                         {appMode === 'editing' && (
                             <div className="flex items-center gap-2">
                                 <Scissors className="w-4 h-4 text-emerald-400" />
@@ -2369,7 +2419,7 @@ const App: React.FC = () => {
                             {playlistState.sfxItems.map((sfx, idx) => {
                                 if (isCompactView && appMode === 'presentation' && (!sfx || !sfx.url)) return null;
                                 const isPlaying = activeSfxIndices.has(idx); 
-                                const isEditingThis = editingSfxIndex === idx; 
+                                const isEditingThis = useDedicatedSfxEditor ? isDedicatedSfxOpen && selectedSfxIndex === idx : editingSfxIndex === idx;
                                 const hasFile = sfx && sfxIsPlayable(sfx);
                                 const missingFile = sfxFileIsMissing(sfx);
                                 const hasGain = sfx && sfx.customGain !== 1.0;
@@ -2390,7 +2440,7 @@ const App: React.FC = () => {
                                                         ? 'bg-indigo-900/40 border-indigo-500 ring-2 ring-indigo-500/20' 
                                                         : 'bg-slate-800 border-slate-700 hover:border-amber-500 hover:bg-slate-700') 
                                                 : 'bg-slate-900/50 border-slate-800 opacity-60 hover:opacity-100 hover:border-slate-600'
-                                            }`}
+                                            } ${useDedicatedSfxEditor && isEditingThis && isPlaying ? 'ring-2 ring-indigo-500' : ''}`}
                                     >
                                         {!isAndroid && (
                                             <div className="absolute top-1 left-2 text-sm font-black text-slate-500 group-hover:text-white transition-colors pointer-events-none z-10">
@@ -2429,7 +2479,15 @@ const App: React.FC = () => {
                                                             <Type className="w-3 h-3" />
                                                         </div>
                                                         <div 
-                                                            onClick={(e) => { e.stopPropagation(); setEditingSfxIndex(idx); performStop('local'); }}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                if (useDedicatedSfxEditor) {
+                                                                    if (idx !== selectedSfxIndex) confirmSfxNavigation(() => setEditingSfxIndex(idx));
+                                                                } else {
+                                                                    setEditingSfxIndex(idx);
+                                                                    performStop('local');
+                                                                }
+                                                            }}
                                                             className="p-1 bg-indigo-900/80 rounded-full text-indigo-200 hover:bg-indigo-600 hover:text-white"
                                                             title="Proprietà"
                                                         >
@@ -2624,7 +2682,7 @@ const App: React.FC = () => {
           showErrorDialog={showErrorDialog}
           onDownloadRequest={handleDownloadMedia}
           onCloseErrorDialog={() => setShowErrorDialog(false)}
-          onExecuteShowRequest={() => {
+          onExecuteShowRequest={() => confirmSfxNavigation(() => {
               remoteSync.broadcastCommand({ type: 'EXECUTE_SHOW' });
               setAppMode('presentation');
               setNetworkModalOpen(false);
@@ -2632,7 +2690,7 @@ const App: React.FC = () => {
               setPlaybackSource('html5');
               logEvent("LIVE_MODE_START", "Show Executed (from Master)", true, "[master]");
               performStop('local');
-          }}
+          })}
       /> 
       <RenameModal 
           isOpen={renameModal.isOpen}

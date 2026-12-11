@@ -21,6 +21,8 @@ interface WaveformProps {
   syncTime: number | null; // Used for Master/Slave sync AND Standalone playback sync
   language?: Language;
   hasFadeOut?: boolean; 
+  editableMarkers?: boolean;
+  onSeek?: (time: number) => void;
 }
 
 const Waveform: React.FC<WaveformProps> = ({ 
@@ -38,7 +40,9 @@ const Waveform: React.FC<WaveformProps> = ({
   seekRequest,
   syncTime,
   language = 'it',
-  hasFadeOut = false
+  hasFadeOut = false,
+  editableMarkers = false,
+  onSeek
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const wavesurfer = useRef<WaveSurfer | null>(null);
@@ -65,6 +69,7 @@ const Waveform: React.FC<WaveformProps> = ({
   const onFinishRef = useRef(onFinish);
   const onCursorMoveRef = useRef(onCursorMove);
   const onReadyRef = useRef(onReady);
+  const onSeekRef = useRef(onSeek);
 
   const formatTime = (time: number) => {
       const m = Math.floor(time / 60);
@@ -79,7 +84,8 @@ const Waveform: React.FC<WaveformProps> = ({
     onFinishRef.current = onFinish;
     onCursorMoveRef.current = onCursorMove;
     onReadyRef.current = onReady;
-  }, [onTimeUpdate, onRegionChange, onFinish, onCursorMove, onReady]);
+    onSeekRef.current = onSeek;
+  }, [onTimeUpdate, onRegionChange, onFinish, onCursorMove, onReady, onSeek]);
 
   // Helper to determine color based on remaining time
   const updateTimeColor = (currentTime: number, playing: boolean) => {
@@ -156,6 +162,7 @@ const Waveform: React.FC<WaveformProps> = ({
 
     wavesurfer.current.on('interaction', (newTime) => {
       if (onTimeUpdateRef.current) onTimeUpdateRef.current(newTime);
+      onSeekRef.current?.(newTime);
       updateTimeColor(newTime, isPlaying);
     });
 
@@ -259,7 +266,7 @@ const Waveform: React.FC<WaveformProps> = ({
           end: end,
           color: 'rgba(16, 185, 129, 0.2)', 
           drag: false, 
-          resize: false, 
+          resize: editableMarkers,
           minLength: 0.1,
       });
   };
@@ -363,7 +370,7 @@ const Waveform: React.FC<WaveformProps> = ({
   const showTimeOverlay = isReady || syncTime !== null;
 
   return (
-    <div className="w-full h-full flex flex-col relative group select-none overflow-hidden">
+    <div className={`w-full h-full flex flex-col relative group select-none overflow-hidden${editableMarkers ? ' sfx-editable-markers' : ''}`}>
       
       {showTimeOverlay && (
           <div className="absolute top-2 left-1/2 -translate-x-1/2 z-30 bg-black/60 backdrop-blur-md px-3 py-1 rounded-full border border-white/20 shadow-lg pointer-events-none">
@@ -402,6 +409,10 @@ const Waveform: React.FC<WaveformProps> = ({
             pointer-events: none !important; 
         }
         .wavesurfer-region-handle { display: none !important; }
+        .sfx-editable-markers div::part(region) { pointer-events: none; }
+        .sfx-editable-markers div::part(region-handle) { pointer-events: auto; width: 10px; }
+        .sfx-editable-markers div::part(region-handle-left) { border-left-color: #10b981; }
+        .sfx-editable-markers div::part(region-handle-right) { border-right-color: #ef4444; }
       `}</style>
 
       {isReady && (
