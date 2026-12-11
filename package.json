@@ -12,8 +12,8 @@
     "preview": "vite preview",
     "resources": "npx capacitor-assets generate --android --iconBackgroundColor \"#020617\" && npx cap sync",
     "clean:android": "cd android && ./gradlew clean && cd ..",
-    "win:start": "npm run build && electron .",
-    "win:build": "npm run build && electron-builder --win --x64"
+    "win:start": "vite build --mode windows && electron .",
+    "win:build": "vite build --mode windows && electron-builder --win --x64"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",
@@ -22,6 +22,7 @@
     "@capacitor/ios": "^7.0.0",
     "lucide-react": "^0.344.0",
     "mammoth": "^1.12.0",
+    "pdfjs-dist": "4.10.38",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "wavesurfer.js": "^7.7.0",
