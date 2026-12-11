@@ -4,6 +4,8 @@ import { Song, SfxItem } from '../types';
 import { isAndroidPlatform } from '../utils/platformUtils';
 import { ATZ_SLOT_COUNT, serializeAtz, type AtzScript } from '../utils/atzFormat';
 import { Directory } from '@capacitor/filesystem';
+import { resolvedAtzFile } from '../utils/atzPlaylistLoad';
+import { mergeSavedAtzMedia, mergeSavedAtzScript, type AtzSaveSnapshot } from '../utils/atzPlaylistSave';
 
 export const usePlaylistManager = () => {
     // --- STATE ---
@@ -30,7 +32,10 @@ export const usePlaylistManager = () => {
     }, [songs, sfxItems, script]);
 
     // Derived state: True if current state differs from the saved snapshot
-    const hasUnsavedChanges = isPlaylistLoaded && currentContent !== savedContentSnapshot;
+    const hasUnsavedChanges = isPlaylistLoaded && (currentContent !== savedContentSnapshot
+        || songs.some(item => resolvedAtzFile(item)?.relocated)
+        || sfxItems.some(item => resolvedAtzFile(item)?.relocated)
+        || !!resolvedAtzFile(script)?.relocated);
 
     // --- ACTIONS ---
 
@@ -74,6 +79,17 @@ export const usePlaylistManager = () => {
     const markAsSaved = useCallback((content: string = currentContent) => {
         setSavedContentSnapshot(content);
     }, [currentContent]);
+
+    const captureSaveSnapshot = (scriptOverride: AtzScript | null = script): AtzSaveSnapshot => ({
+        songs, sfx: sfxItems, script: scriptOverride
+    });
+
+    const applySavedReferences = (before: AtzSaveSnapshot, saved: AtzSaveSnapshot, content: string) => {
+        setSongs(current => mergeSavedAtzMedia(current, before.songs, saved.songs));
+        setSfxItems(current => mergeSavedAtzMedia(current, before.sfx, saved.sfx));
+        setScript(current => mergeSavedAtzScript(current, before.script, saved.script));
+        setSavedContentSnapshot(content);
+    };
 
     const resetShow = useCallback(() => {
         setPlayedSongIds(new Set());
@@ -237,6 +253,8 @@ export const usePlaylistManager = () => {
             markAsPlayed,
             rewindPlayedStatus, // NEW EXPORT
             generatePlaylistContent,
+            captureSaveSnapshot,
+            applySavedReferences,
             clearPlaylist,
             setSourceFileName, 
             setSourceFilePath,

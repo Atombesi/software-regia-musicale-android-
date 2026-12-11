@@ -15,6 +15,7 @@ export interface ParsedAtz {
     songs: Song[];
     sfx: SfxItem[];
     script: AtzScript | null;
+    sourceFormat?: 'csv';
 }
 
 export function assertSupportedAtzPaths({ songs, sfx, script }: ParsedAtz): void {
@@ -260,7 +261,7 @@ function parseLegacy(content: string, android: boolean, id: string): ParsedAtz {
     if (content.trim() && !songs.length && !sfx.some(Boolean) && !script) {
         throw new Error('ATZ: nessuna riga di scaletta valida.');
     }
-    return { songs, sfx, script };
+    return { songs, sfx, script, sourceFormat: 'csv' };
 }
 
 export function parseAtz(content: string, android: boolean): ParsedAtz {

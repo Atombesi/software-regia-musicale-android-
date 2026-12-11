@@ -1,7 +1,8 @@
 
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { Song, AppMode, Language } from '../types';
-import { Music2, PlayCircle, PauseCircle, Upload, Disc, Check, Edit3, MonitorPlay, RotateCcw, Save, Scissors, Wind, SignalHigh, GripVertical, Plus, AlertTriangle, Activity, Trash2, FileSignature, Info, Link2, ChevronUp, ChevronDown, StickyNote, Minimize2, Maximize2, FilePenLine, FileText, MessageSquare, Timer, Divide, Pin, Grid } from 'lucide-react';
+import { Music2, PlayCircle, PauseCircle, Upload, Disc, Check, Edit3, MonitorPlay, RotateCcw, Save, Scissors, Wind, SignalHigh, GripVertical, Plus, AlertTriangle, Activity, Trash2, FileSignature, Info, ChevronUp, ChevronDown, StickyNote, Minimize2, Maximize2, FilePenLine, FileText, MessageSquare, Timer, Divide, Pin, Grid } from 'lucide-react';
+import { trackIsPlayable } from '../utils/mediaAvailability';
 import { translations } from '../translations';
 
 interface PlaylistViewProps {
@@ -12,6 +13,7 @@ interface PlaylistViewProps {
   onLoadNew: () => void;
   onLoadSingle: (file: File) => void;
   onAddTrack: () => void; 
+  compactSfxWarnings?: React.ReactNode;
   onAddSeparator?: (label: string) => void; 
   onReorder: (fromIndex: number, toIndex: number) => void; 
   onDeleteSong: (index: number) => void; 
@@ -128,7 +130,7 @@ const FlagIcon: React.FC<{lang: Language, onClick: () => void}> = ({ lang, onCli
 );
 
 // --- COMPONENT: Song Duration Calculator ---
-const SongDuration: React.FC<{ song: Song, isMissing: boolean, errorText: string }> = ({ song, isMissing, errorText }) => {
+const SongDuration: React.FC<{ song: Song, isMissing: boolean }> = ({ song, isMissing }) => {
     const [duration, setDuration] = useState<number>(0);
 
     useEffect(() => {
@@ -153,7 +155,7 @@ const SongDuration: React.FC<{ song: Song, isMissing: boolean, errorText: string
         };
     }, [song.url, isMissing]);
 
-    if (isMissing) return <span className="text-[10px] text-red-400 font-bold uppercase">{errorText}</span>;
+    if (isMissing) return null;
     if (duration === 0) return null;
 
     // Calculate Effective Duration
@@ -182,6 +184,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
   onLoadNew,
   onLoadSingle,
   onAddTrack,
+  compactSfxWarnings,
   onAddSeparator,
   onReorder,
   onDeleteSong,
@@ -259,7 +262,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
     let classes = "";
 
     if (isMissing) {
-        classes += 'border-red-900/50 bg-red-900/10 text-red-400 hover:bg-red-900/20 cursor-pointer ';
+        return 'border-[#D99B37] bg-[#29211B] text-white cursor-pointer ';
     } else {
         classes += 'border-transparent text-slate-300 ';
         if (appMode === 'editing' && !readOnly) {
@@ -548,7 +551,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
               );
           }
 
-          const isMissing = !song.url.startsWith('blob:') && !song.url.startsWith('http') && !song.url.startsWith('file:');
+          const isMissing = !trackIsPlayable(song);
           
           const isActive = index === currentIndex;
           const isPlayedLive = appMode === 'presentation' && index < currentIndex;
@@ -585,14 +588,14 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                 ${appMode === 'editing' && !readOnly ? 'cursor-pointer hover:scale-110 hover:ring-2 hover:ring-emerald-400' : ''}
                 ${appMode === 'presentation' && !readOnly && !isPlaying ? 'cursor-pointer hover:scale-110 hover:ring-2 hover:ring-amber-400' : ''}
                 ${isMissing 
-                    ? 'bg-red-900 text-red-500 group-hover:bg-red-800' 
+                    ? 'bg-[#29211B] text-[#FFC34D]'
                     : isActive 
                         ? (isPlaying ? 'bg-emerald-500/20 text-emerald-400' : 'bg-orange-500/20 text-orange-400')
                         : (isPlayedLive ? 'bg-red-900/30 text-red-500/50' : 'bg-slate-700 text-slate-400 group-hover:bg-slate-600')
               }`}>
                 
                 {isMissing ? (
-                    <Link2 className="w-5 h-5 animate-pulse" />
+                    <AlertTriangle className="w-7 h-7" strokeWidth={2.5} aria-hidden="true" />
                 ) : isActive ? (
                    <Disc className={`w-5 h-5 ${isPlaying ? 'animate-spin' : ''}`} />
                 ) : isPlayedLive ? (
@@ -617,7 +620,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                     >
                         {song.title}
                     </h3>
-                    <SongDuration song={song} isMissing={isMissing} errorText={t.file_error} />
+                    <SongDuration song={song} isMissing={isMissing} />
                 </div>
                 
                 <div className="flex items-center justify-between mt-1 h-5">
@@ -626,8 +629,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                         {song.path || song.originalFileName || song.url}
                         </p>
                     ) : isMissing ? (
-                         <span className="text-[10px] text-red-400 font-bold uppercase truncate flex items-center gap-1">
-                            <AlertTriangle className="w-3 h-3" />
+                         <span className="text-[10px] text-[#FFC34D] font-bold truncate min-w-0" title={song.path || song.originalFileName}>
                             {t.missing_file}: {song.path || song.originalFileName || song.url}
                          </span>
                     ) : (
@@ -701,6 +703,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
           );
         })}
 
+        {compactSfxWarnings}
         {appMode === 'editing' && !readOnly && (
              <div className="pt-2 pb-8 flex gap-3">
                  <button 

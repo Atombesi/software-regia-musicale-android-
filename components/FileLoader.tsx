@@ -7,7 +7,8 @@ import { Capacitor } from '@capacitor/core';
 import { translations } from '../translations';
 import { extractFileName, removeExtension, isAndroidPlatform, isElectron, cleanAndroidPath } from '../utils/platformUtils';
 import { readTextFile, writeTextFile, addPlaylistToHistory, HISTORY_FILENAME, LOCAL_STORAGE_KEY, HistoryItem } from '../utils/filesystemUtils'; 
-import { ATZ_PATH_KIND, ATZ_SLOT_COUNT, assertSupportedAtzPaths, atzSaveName, atzSavePath, isPlaylistFileName, parseAtz, type AtzScript, type ParsedAtz } from '../utils/atzFormat';
+import { ATZ_SLOT_COUNT, atzSaveName, atzSavePath, isPlaylistFileName, parseAtz, type AtzScript, type ParsedAtz } from '../utils/atzFormat';
+import { beginAtzOpen, finishAtzRelink, getAtzLoadAdapter, getAtzLoadContext, type PendingAtzRelink } from '../utils/atzPlaylistLoad';
 import { androidPlaylistLocation } from '../utils/androidFileUtils';
 import { windowsPlaylistPath } from '../utils/windowsFileUtils';
 import { AppGlobals } from '../globals'; 
@@ -90,7 +91,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
   const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
   
   // --- SMART RELINK STATE ---
-  const [pendingRelink, setPendingRelink] = useState<{parsed: ParsedAtz, fileName: string, path: string, directory: Directory} | null>(null);
+  const [pendingRelink, setPendingRelink] = useState<{request: PendingAtzRelink, fileName: string, path: string, directory: Directory} | null>(null);
   const [relinkMode, setRelinkMode] = useState(false); 
 
   // --- BOOKMARKS STATE (Android) ---
@@ -384,6 +385,14 @@ const FileLoader: React.FC<FileLoaderProps> = ({
       setConfirmRemoveOpen(false);
   };
 
+  useEffect(() => {
+      const input = fileInputRef.current;
+      if (!relinkMode || !input) return;
+      const cancel = () => setRelinkMode(false);
+      input.addEventListener('cancel', cancel);
+      return () => input.removeEventListener('cancel', cancel);
+  }, [relinkMode]);
+
   const initializeExplorer = () => {
       setExplorerInitialized(true);
       const startPath = currentPath || 'Download';
@@ -402,118 +411,10 @@ const FileLoader: React.FC<FileLoaderProps> = ({
       return /\.(mp3|wav|ogg|m4a|flac|aac|wma|aiff|alac|3gp|mp4|amr|mid)$/i.test(name);
   };
 
-  const resolvePathsForLoad = async (parsed: Pick<ParsedAtz, 'songs' | 'sfx'>, currentDir: string, rootDir: Directory) => {
-      const resolvePath = async (filenameOrPath: string) => {
-            if (!filenameOrPath) return "";
-            
-            // WINDOWS ABSOLUTE PATH HANDLING
-            if (!isAndroid && (filenameOrPath.includes(':') || filenameOrPath.startsWith('/'))) {
-                let checkPath = filenameOrPath.replace(/\\/g, '/');
-                if (checkPath.startsWith('file:///')) checkPath = checkPath.substring(8);
-                if (checkPath.startsWith('file://')) checkPath = checkPath.substring(7);
-                
-                let exists = false;
-                
-                if (window.electronAPI && window.electronAPI.exists) {
-                    try {
-                        exists = await window.electronAPI.exists(checkPath);
-                    } catch (e) {}
-                }
-
-                if (!exists && currentDir) {
-                    const cleanName = extractFileName(checkPath);
-                    const separator = currentDir.endsWith('/') ? '' : '/';
-                    const localPath = `${currentDir}${separator}${cleanName}`;
-                    
-                    if (window.electronAPI && window.electronAPI.exists) {
-                        try {
-                            const localExists = await window.electronAPI.exists(localPath);
-                            if (localExists) {
-                                checkPath = localPath;
-                                exists = true;
-                            }
-                        } catch (e) {}
-                    }
-                }
-
-                if (exists) {
-                    return checkPath.startsWith('file:') ? checkPath : `file:///${checkPath}`;
-                } else {
-                    return filenameOrPath;
-                }
-            }
-
-            // ANDROID / RELATIVE PATH HANDLING
-            try {
-                if (filenameOrPath.startsWith('file://')) {
-                     return Capacitor.convertFileSrc(filenameOrPath);
-                }
-
-                const uriResult = await Filesystem.getUri({
-                    path: filenameOrPath,
-                    directory: rootDir
-                });
-                return Capacitor.convertFileSrc(uriResult.uri);
-            } catch (e) {
-                const cleanName = extractFileName(filenameOrPath);
-                const fallbackPath = currentDir ? `${currentDir}/${cleanName}` : cleanName;
-                if (fallbackPath === filenameOrPath) return filenameOrPath; 
-                try {
-                    const uriResult = await Filesystem.getUri({
-                        path: fallbackPath,
-                        directory: rootDir
-                    });
-                    return Capacitor.convertFileSrc(uriResult.uri);
-                } catch (e2) {
-                    return filenameOrPath; 
-                }
-            }
-      };
-
-      const resolvedSongs = await Promise.all(parsed.songs.map(async s => {
-          if (s.type === 'separator') return s; // Skip separators
-          return {
-              ...s,
-              url: await resolvePath(s.path || s.url) || s.url 
-          };
-      }));
-
-      const resolvedSfx = await Promise.all(parsed.sfx.map(async s => {
-          if (!s) return s;
-          return {
-              ...s,
-              url: await resolvePath(s.path || s.url) || s.url
-          };
-      }));
-
-      return { resolvedSongs, resolvedSfx };
-  };
-
-  // --- SMART RELINK HELPER ---
-  const checkFirstSongAndLoad = async (parsed: ParsedAtz, fileName: string, path: string, directory: Directory) => {
-      
-      assertSupportedAtzPaths(parsed);
-      const playlistDir = getDirectoryPath(path);
-      
-      // 1. Resolve paths normally
-      const { resolvedSongs, resolvedSfx } = await resolvePathsForLoad(parsed, playlistDir, directory);
-      
-      // 2. Check if first song exists
-      // Skip separators when checking for validity
-      const firstAudioSong = resolvedSongs.find(s => s.type !== 'separator');
-      
-      let isValid = true;
-      if (firstAudioSong) {
-          isValid = firstAudioSong.url.startsWith('blob:') || firstAudioSong.url.startsWith('http') || firstAudioSong.url.startsWith('file:');
-      }
-      
-      if (!isValid && resolvedSongs.length > 0) {
-          // 3. First song missing: Trigger Smart Relink Modal
-          setPendingRelink({ parsed, fileName, path, directory });
-      } else {
-          // 4. Normal Load
-          finishLoading(resolvedSongs, resolvedSfx, fileName, path, directory, parsed.script);
-      }
+  const verifyAndLoad = async (parsed: ParsedAtz, fileName: string, path: string, directory: Directory) => {
+      await beginAtzOpen(parsed, await getAtzLoadContext(isAndroid, path, directory), getAtzLoadAdapter(isAndroid),
+          resolved => finishLoading(resolved.songs, resolved.sfx, fileName, path, directory, resolved.script),
+          request => setPendingRelink({ request, fileName, path, directory }));
   };
 
   const finishLoading = (resolvedSongs: Song[], resolvedSfx: SfxItem[], fileName: string, path: string, directory: Directory, script?: AtzScript | null) => {
@@ -542,45 +443,24 @@ const FileLoader: React.FC<FileLoaderProps> = ({
       onPlaylistLoaded(resolvedSongs, resolvedSfx, fileName, path, directory, script);
   };
 
-  const handleRelinkSelect = async (file: FileInfo, fullPath: string) => {
-      if (!pendingRelink) return;
-
-      // 1. Get Directory of selected file
-      const newDir = getDirectoryPath(fullPath);
-      console.log("Smart Relink: New Base Dir detected:", newDir);
-
-      // 2. Update Paths in Parsed Data
-      const updatedSongs = pendingRelink.parsed.songs.map((s: Song) => {
-          if (s.type === 'separator') return s;
-          return {
-              ...s,
-              [ATZ_PATH_KIND]: undefined,
-              path: newDir ? `${newDir}/${s.originalFileName || extractFileName(s.path || "")}` : s.originalFileName
-          };
-      });
-
-      const updatedSfx = pendingRelink.parsed.sfx.map((s: SfxItem) => {
-          if (!s) return s;
-          return {
-              ...s,
-              [ATZ_PATH_KIND]: undefined,
-              path: newDir ? `${newDir}/${s.originalFileName || extractFileName(s.path || "")}` : s.originalFileName
-          };
-      });
-
-      // 3. Resolve with new paths
-      const { resolvedSongs, resolvedSfx } = await resolvePathsForLoad(
-          { songs: updatedSongs, sfx: updatedSfx }, 
-          newDir, 
-          pendingRelink.directory
-      );
-
-      // 4. Finish
-      finishLoading(resolvedSongs, resolvedSfx, pendingRelink.fileName, pendingRelink.path, pendingRelink.directory, pendingRelink.parsed.script);
-      
-      // 5. Cleanup
+  const handleRelinkSelect = async (_file: FileInfo, fullPath: string) => {
+      if (!pendingRelink || isProcessing) return;
+      const { request, fileName, path, directory } = pendingRelink;
       setPendingRelink(null);
-      setRelinkMode(false);
+      setIsProcessing(true);
+      const finish = (resolved: PendingAtzRelink['resolved']) =>
+          finishLoading(resolved.songs, resolved.sfx, fileName, path, directory, resolved.script);
+      try {
+          const selected = await getAtzLoadContext(isAndroid, fullPath, rootDirectory);
+          const context = await getAtzLoadContext(isAndroid, path, directory);
+          await finishAtzRelink(request, selected.atzPath ?? fullPath, context, getAtzLoadAdapter(isAndroid), finish);
+      } catch (error) {
+          console.error("Errore ricollegamento:", error);
+          finish(request.resolved);
+      } finally {
+          setRelinkMode(false);
+          setIsProcessing(false);
+      }
   };
 
   const loadFromPath = async (fullPath: string, fileName: string) => {
@@ -597,7 +477,6 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           let parsed: ParsedAtz;
           try {
               parsed = parseAtz(contentStr, isAndroid);
-              assertSupportedAtzPaths(parsed);
           } catch (error) {
               setError("Errore caricamento: " + (error as Error).message);
               return;
@@ -606,7 +485,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           const dirEnum = Directory.ExternalStorage; 
 
           // === USE SMART CHECK INSTEAD OF DIRECT RESOLVE ===
-          await checkFirstSongAndLoad(parsed, fileName, fullPath, dirEnum);
+          await verifyAndLoad(parsed, fileName, fullPath, dirEnum);
 
       } catch (e: any) {
           console.error("Load failed", e);
@@ -731,11 +610,12 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           return;
       }
       if (pickerMode || relinkMode) { 
-          if (isAudioFile(file.name)) {
+          if (relinkMode && pendingRelink?.request.scriptOnly
+              ? /\.html?$/i.test(file.name) : isAudioFile(file.name)) {
               let fullPath = "";
               if (currentPath.startsWith('file://') || currentPath.startsWith('/')) {
                   const prefix = currentPath.endsWith('/') ? currentPath : currentPath + '/';
-                  fullPath = `${prefix}${file.name}`;
+                  fullPath = prefix + (prefix.startsWith('file://') ? encodeURIComponent(file.name) : file.name);
               } else {
                   fullPath = currentPath ? `${currentPath}/${file.name}` : file.name;
               }
@@ -760,7 +640,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
               
               if (currentPath.startsWith('file://') || currentPath.startsWith('/')) {
                   const prefix = currentPath.endsWith('/') ? currentPath : currentPath + '/';
-                  filePath = `${prefix}${file.name}`;
+                  filePath = prefix + (prefix.startsWith('file://') ? encodeURIComponent(file.name) : file.name);
                   useAbs = true;
               } else {
                   filePath = currentPath ? `${currentPath}/${file.name}` : file.name;
@@ -777,7 +657,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
               
               const parsed = parseAtz(contentsData, isAndroid);
               
-              await checkFirstSongAndLoad(parsed, file.name, filePath, rootDirectory);
+              await verifyAndLoad(parsed, file.name, filePath, rootDirectory);
 
           } catch (e: any) {
               setError("Errore caricamento: " + e.message);
@@ -872,7 +752,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                       if (typeof content !== 'string') throw new Error('Contenuto della scaletta non leggibile.');
                       const parsed = parseAtz(content, isAndroid);
                       const loadPath = (playlistFile as any).path || playlistFile.name;
-                      await checkFirstSongAndLoad(parsed, playlistFile.name, loadPath, Directory.ExternalStorage);
+                      await verifyAndLoad(parsed, playlistFile.name, loadPath, Directory.ExternalStorage);
                   } catch (error) {
                       setError("Errore caricamento: " + (error as Error).message);
                   }
@@ -948,6 +828,55 @@ const FileLoader: React.FC<FileLoaderProps> = ({
       }
   };
 
+  const relinkDialog = pendingRelink && !relinkMode && (
+            <div className="absolute inset-0 z-[150] bg-black/90 flex items-center justify-center p-6 animate-in fade-in duration-200">
+                <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 max-w-sm w-full text-center shadow-2xl">
+                    <AlertTriangle className="w-12 h-12 text-amber-500 mx-auto mb-4" />
+                    <h3 className="text-xl font-bold text-white mb-2">Ricollegamento file</h3>
+                    <p className="text-slate-300 text-sm mb-4 leading-relaxed">
+                        Indica la nuova posizione di:
+                    </p>
+                    <div className="bg-slate-800/50 p-2 rounded border border-slate-700 mb-4 font-mono text-xs text-amber-300 break-all">
+                        {pendingRelink.request.displayName || "Sconosciuto"}
+                    </div>
+                    <p className="text-slate-400 text-xs mb-6">
+                        {pendingRelink.request.scriptOnly ? "Puoi aprire la scaletta anche senza copione." : "Puoi selezionare anche un altro brano della scaletta."}
+                    </p>
+                    <div className="flex gap-3 justify-center">
+                        <button
+                            onClick={() => {
+                                const { request: { resolved }, fileName, path, directory } = pendingRelink;
+                                finishLoading(resolved.songs, resolved.sfx, fileName, path, directory, resolved.script);
+                                setPendingRelink(null);
+                            }}
+                            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg font-bold border border-slate-700"
+                        >
+                            No, ignora
+                        </button>
+                        <button
+                            onClick={() => {
+                                setRelinkMode(true);
+                                if (!isAndroid && fileInputRef.current) {
+                                    requestAnimationFrame(() => {
+                                        const input = fileInputRef.current;
+                                        if (input) {
+                                            input.value = '';
+                                            input.click();
+                                        }
+                                    });
+                                } else {
+                                    initializeExplorer();
+                                }
+                            }}
+                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold shadow-lg"
+                        >
+                            Sì, Cerca
+                        </button>
+                    </div>
+                </div>
+            </div>
+  );
+
   // 1. SAVE OPTIONS
   if (saveMode && showSaveOptions) {
       return (
@@ -1018,7 +947,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                  multiple 
                  ref={fileInputRef}
                  onChange={handleWebFileSelect}
-                 accept={pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".atz,.txt,.mp3,.wav,.ogg,.m4a,.flac"}
+                 accept={relinkMode && pendingRelink?.request.scriptOnly ? ".html,.htm" : pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".atz,.txt,.mp3,.wav,.ogg,.m4a,.flac"}
                  className="hidden" 
               />
 
@@ -1028,6 +957,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                           <button 
                               onClick={() => {
                                   setExplorerInitialized(false);
+                                  if (relinkMode) setRelinkMode(false);
                                   if (saveMode) setShowSaveOptions(true);
                               }}
                               className="p-2 -ml-2 mr-1 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
@@ -1039,7 +969,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                           <FolderOpen className="w-6 h-6 text-emerald-500 shrink-0" />
                           
                           <div className="flex flex-col min-w-0 flex-1">
-                              <span className="text-xs text-slate-500 font-bold uppercase">{saveMode ? "Salva Playlist In..." : (relinkMode ? "CERCA PRIMO BRANO" : (pickerMode ? t.select_file : t.file_explorer))}</span>
+                              <span className="text-xs text-slate-500 font-bold uppercase">{saveMode ? "Salva Playlist In..." : (relinkMode ? "CERCA FILE" : (pickerMode ? t.select_file : t.file_explorer))}</span>
                               
                               {/* EDITABLE PATH INPUT FOR ANDROID */}
                               {isAndroid ? (
@@ -1152,7 +1082,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                       <FolderSearch className="w-6 h-6 text-amber-500 shrink-0" />
                       <div>
                           <p className="text-sm font-bold text-amber-200">Ricollegamento Intelligente</p>
-                          <p className="text-xs text-amber-100/70">Seleziona il file <b>{pendingRelink?.parsed.songs[0]?.originalFileName}</b> nella nuova posizione.</p>
+                          <p className="text-xs text-amber-100/70">Seleziona il file <b>{pendingRelink?.request.displayName}</b> nella nuova posizione.</p>
                       </div>
                   </div>
               )}
@@ -1165,7 +1095,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                           {dirContents.filter(file => !saveMode || file.type === 'directory' || !/\.txt$/i.test(file.name)).map((file, idx) => {
                               const isDir = file.type === 'directory';
                               const isPlaylist = isPlaylistFileName(file.name);
-                              const isAudio = isAudioFile(file.name);
+                              const isAudio = relinkMode && pendingRelink?.request.scriptOnly ? /\.html?$/i.test(file.name) : isAudioFile(file.name);
                               let isDisabled = false;
                               if (saveMode) { if (!isDir && !isPlaylist) isDisabled = true; }
                               else if (pickerMode || relinkMode) { if (!isDir && !isAudio) isDisabled = true; } 
@@ -1186,6 +1116,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                   <div className="flex-1"><label className="block text-xs text-slate-500 font-bold uppercase mb-1">{t.file_name_label}</label><div className="relative"><input type="text" value={saveFileName} onChange={(e) => setSaveFileName(e.target.value)} className="w-full bg-slate-800 border border-slate-600 rounded-lg py-3 px-4 text-white font-mono focus:outline-none focus:border-emerald-500" placeholder="playlist.ATZ"/></div></div>
                   <button onClick={confirmDestination} disabled={isProcessing || !!error} className="h-12 px-8 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl shadow-lg flex items-center gap-2 transition-transform active:scale-95 mt-5"><Save className="w-5 h-5" /> {t.btn_save}</button>
               </div>}
+              {relinkDialog}
           </div>
       );
   }
@@ -1199,7 +1130,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
             multiple 
             ref={fileInputRef}
             onChange={handleWebFileSelect}
-            accept={pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".atz,.txt,.mp3,.wav,.ogg,.m4a,.flac"}
+            accept={relinkMode && pendingRelink?.request.scriptOnly ? ".html,.htm" : pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".atz,.txt,.mp3,.wav,.ogg,.m4a,.flac"}
             className="hidden" 
         />
         {/* ... (Existing code for Modals remains unchanged but is omitted here for brevity as it was not changed) ... */}
@@ -1236,59 +1167,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
             </div>
         )}
         {/* PENDING RELINK MODAL */}
-        {pendingRelink && (
-            <div className="absolute inset-0 z-[150] bg-black/90 flex items-center justify-center p-6 animate-in fade-in duration-200">
-                <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 max-w-sm w-full text-center shadow-2xl">
-                    <AlertTriangle className="w-12 h-12 text-amber-500 mx-auto mb-4" />
-                    <h3 className="text-xl font-bold text-white mb-2">File Mancante</h3>
-                    <p className="text-slate-300 text-sm mb-4 leading-relaxed">
-                        Il primo brano della scaletta non è stato trovato:
-                    </p>
-                    <div className="bg-slate-800/50 p-2 rounded border border-slate-700 mb-4 font-mono text-xs text-amber-300 break-all">
-                        {pendingRelink.parsed.songs[0]?.originalFileName || "Sconosciuto"}
-                    </div>
-                    <p className="text-slate-400 text-xs mb-6">
-                        Vuoi cercarlo manualmente? Se lo selezioni, la posizione di tutti gli altri brani verrà aggiornata automaticamente.
-                    </p>
-                    <div className="flex gap-3 justify-center">
-                        <button 
-                            onClick={() => {
-                                const songsWithRawPaths = pendingRelink.parsed.songs.map((s: Song) => ({
-                                    ...s,
-                                    url: s.path || s.originalFileName || ""
-                                }));
-                                const sfxWithRawPaths = pendingRelink.parsed.sfx.map((s: SfxItem) => {
-                                    if(!s) return s;
-                                    return {
-                                        ...s,
-                                        url: s.path || s.originalFileName || ""
-                                    };
-                                });
-
-                                finishLoading(songsWithRawPaths, sfxWithRawPaths, pendingRelink.fileName, pendingRelink.path, pendingRelink.directory, pendingRelink.parsed.script);
-                                setPendingRelink(null);
-                            }}
-                            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg font-bold border border-slate-700"
-                        >
-                            No, ignora
-                        </button>
-                        <button 
-                            onClick={() => {
-                                setRelinkMode(true);
-                                if (!isAndroid && fileInputRef.current) {
-                                    fileInputRef.current.click();
-                                } else {
-                                    initializeExplorer();
-                                }
-                            }}
-                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg font-bold shadow-lg"
-                        >
-                            Sì, Cerca
-                        </button>
-                    </div>
-                </div>
-            </div>
-        )}
+        {relinkDialog}
         {/* CONFIRM/ERROR MODALS... */}
         {pathFixModal.isOpen && (
             <div className="absolute inset-0 z-50 bg-black/80 flex items-center justify-center p-6 animate-in fade-in duration-200">
@@ -1525,7 +1404,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                             multiple 
                             ref={fileInputRef}
                             onChange={handleWebFileSelect}
-                            accept={pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".atz,.txt,.mp3,.wav,.ogg,.m4a,.flac"}
+                            accept={relinkMode && pendingRelink?.request.scriptOnly ? ".html,.htm" : pickerMode || relinkMode ? "audio/*,.mp3,.wav,.ogg,.m4a" : ".atz,.txt,.mp3,.wav,.ogg,.m4a,.flac"}
                             className="hidden" 
                          />
                          <div className="p-3 rounded-full bg-emerald-500/10 text-emerald-500 group-hover:scale-110 transition-transform">

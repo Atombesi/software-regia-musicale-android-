@@ -6,7 +6,7 @@ import PlaylistView from './components/PlaylistView';
 import PlayerControls from './components/PlayerControls';
 import Waveform from './components/Waveform';
 import NotesPanel from './components/NotesPanel';
-import { Scissors, Zap, Wind, MapPin, Save, RefreshCcw, Plus, Minus, PlayCircle, PauseCircle, StickyNote, Edit2, X, Pause, SignalHigh, GripVertical, Wifi, Phone, PhoneCall, PhoneIncoming, Send, Volume2, Play, Type } from 'lucide-react';
+import { AlertTriangle, Scissors, Zap, Wind, MapPin, Save, RefreshCcw, Plus, Minus, PlayCircle, PauseCircle, StickyNote, Edit2, X, Pause, SignalHigh, GripVertical, Wifi, Phone, PhoneCall, PhoneIncoming, Send, Volume2, Play, Type } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory, Encoding, FileInfo } from '@capacitor/filesystem';
 import { translations } from './translations';
@@ -25,9 +25,13 @@ import { usePlaylistManager } from './hooks/usePlaylistManager';
 import { useShowLogger } from './hooks/useShowLogger'; 
 import { useRemoteSync } from './hooks/useRemoteSync'; 
 import { writeTextFile, readTextFile, addPlaylistToHistory, saveDownloadedAssetUniversal } from './utils/filesystemUtils'; 
-import { ATZ_PATH_KIND, assertSupportedAtzPaths, atzCurrentSavePath, fileReference, parseAtz, type AtzScript, type ParsedAtz } from './utils/atzFormat';
+import { sfxFileIsMissing, sfxIsPlayable, trackIsPlayable } from './utils/mediaAvailability';
+import { ATZ_PATH_KIND, atzCurrentSavePath, fileReference, parseAtz, type AtzScript, type ParsedAtz } from './utils/atzFormat';
+import { ATZ_RESOLUTION, describeAtzLoadIssue, getAtzLoadAdapter, getAtzLoadContext, resolvedAtzFile, resolvePlaylistForLoad } from './utils/atzPlaylistLoad';
+import { resolveAtzPath } from './utils/atzPathResolver';
+import { prepareAtzSave, type AtzSaveSnapshot } from './utils/atzPlaylistSave';
 import { EstraiName, EstraiPath, windowsPlaylistPath } from './utils/windowsFileUtils';
-import { androidPlaylistLocation, checkLocalAsset, ASSETS_FOLDER } from './utils/androidFileUtils';
+import { androidPlaylistLocation, ASSETS_FOLDER } from './utils/androidFileUtils';
 import { AppGlobals } from './globals'; 
 
 // --- IMPORT MODALS ---
@@ -302,7 +306,7 @@ const App: React.FC = () => {
       ? playlistState.sfxItems[editingSfxIndex] 
       : playlistState.songs[playlistState.currentIndex];
       
-  const hasTarget = !!editingTarget && (!!editingTarget.url || (editingTarget as Song).type === 'separator');
+  const hasTarget = editingSfxIndex === null ? trackIsPlayable(editingTarget as Song) : sfxIsPlayable(editingTarget as SfxItem);
 
   // ===========================================================================
   //  CHAT & CALL LOGIC
@@ -453,15 +457,22 @@ const App: React.FC = () => {
       }
   };
 
-  const writePlaylist = (fullPath: string, content: string, directory?: Directory, legacySource?: string) => {
+  const writePlaylist = (fullPath: string, snapshot: AtzSaveSnapshot, directory?: Directory, legacySource?: string) => {
       const revision = playlistActions.getLoadRevision();
       const fileName = EstraiName(fullPath);
       const write = playlistWriteQueue.current.then(async () => {
           if (revision !== playlistActions.getLoadRevision()) throw new Error('La scaletta attiva \u00e8 cambiata.');
+          const [sourceContext, destinationContext] = await Promise.all([
+              getAtzLoadContext(isAndroid, playlistState.sourceFilePath ?? undefined, playlistState.sourceDirectory),
+              getAtzLoadContext(isAndroid, fullPath, directory)
+          ]);
+          const prepared = await prepareAtzSave(snapshot, sourceContext, destinationContext, getAtzLoadAdapter(isAndroid), isAndroid);
+          const { content } = prepared;
           parseAtz(content, isAndroid);
           if (legacySource && legacySource !== fullPath && await playlistDestinationExists(fullPath, directory)) {
               throw new Error(t.overwrite_playlist_message.replace('{path}', fullPath));
           }
+          if (revision !== playlistActions.getLoadRevision()) throw new Error('La scaletta attiva \u00e8 cambiata.');
           if (isAndroid) {
               await Filesystem.writeFile({
                   ...androidPlaylistLocation(fullPath, directory), data: content, encoding: Encoding.UTF8
@@ -475,7 +486,7 @@ const App: React.FC = () => {
           playlistActions.setSourceFileName(fileName);
           playlistActions.setSourceFilePath(fullPath);
           playlistActions.setSourceDirectory(directory);
-          playlistActions.markAsSaved(content);
+          playlistActions.applySavedReferences(snapshot, prepared.snapshot, content);
           AppGlobals.Fullname = fullPath;
           AppGlobals.Playlistpath = EstraiPath(fullPath);
           if (AppGlobals.Playlistpath && !AppGlobals.Playlistpath.endsWith('/')) AppGlobals.Playlistpath += '/';
@@ -550,7 +561,7 @@ const App: React.FC = () => {
       const source = playlistState.sourceFilePath;
       if (source && (isAndroid || isElectron())) {
           try {
-              await writePlaylist(atzCurrentSavePath(source), playlistActions.generatePlaylistContent(script), playlistState.sourceDirectory, source);
+              await writePlaylist(atzCurrentSavePath(source), playlistActions.captureSaveSnapshot(script), playlistState.sourceDirectory, source);
           } catch (error) {
               console.error("Autosave of playlist failed:", error);
               if (!isAutoSave) alert("Errore salvataggio scaletta: " + (error as Error).message);
@@ -690,7 +701,7 @@ const App: React.FC = () => {
           return;
       }
       const item = sfxItemsRef.current[index];
-      if (item && item.url) {
+      if (item && sfxIsPlayable(item)) {
           if (appMode === 'presentation') {
                logEvent(`Esecuzione effetto ${index + 1}`, `${item.label}; ${getTrackDetails(item)}`, false, source === 'remote' ? "[client]" : "");
           }
@@ -772,35 +783,55 @@ const App: React.FC = () => {
       } else if (cmd.type === 'SAVE_PLAYLIST') {
           const path = playlistState.sourceFilePath;
           if (path) {
-              writePlaylist(atzCurrentSavePath(path), playlistActions.generatePlaylistContent(), playlistState.sourceDirectory, path)
+              writePlaylist(atzCurrentSavePath(path), playlistActions.captureSaveSnapshot(), playlistState.sourceDirectory, path)
                   .catch(error => console.error("Silent save failed", error));
           }
       }
   }, [performPlay, performPause, performStop, performNext, performPrev, performManualFade, performSfxPlay, performVolumeChange, playlistActions, logEvent, performReset, playlistState.sourceFilePath, playlistState.sourceFileName, playlistState.sourceDirectory, playlistState.sfxItems]);
 
-  const checkAssetsForPlaylist = async (items: any[]) => {
-      if (!isAndroid) return items;
-      const processed = await Promise.all(items.map(async (item) => {
-          if (!item) return item;
-          // Skip separators for asset checking
-          if (item.type === 'separator') return item;
-          
-          if (item.originalFileName) {
-              const localUri = await checkLocalAsset(item.originalFileName);
-              if (localUri) return { ...item, url: localUri };
+  const receivedPlaylistRevision = useRef(0);
+  const remoteCacheOwners = useRef(new Map<string, string>());
+  const remoteAssetKey = (item: Song | SfxItem, masterPath?: string) =>
+      JSON.stringify([masterPath, item.path]);
+
+  const verifyRemoteAssets = async <T extends Song | SfxItem>(items: T[], masterPath?: string): Promise<T[]> => {
+      const adapter = getAtzLoadAdapter(isAndroid);
+      const verified: T[] = [];
+      for (const item of items) {
+          if (!item || ('type' in item && item.type === 'separator')) {
+              verified.push(item);
+              continue;
           }
-          return item;
-      }));
-      return processed;
+          let path = item.path || item.url;
+          const name = item.originalFileName;
+          if (isAndroid && name && remoteCacheOwners.current.get(name.toLowerCase()) === remoteAssetKey(item, masterPath)) {
+              try {
+                  path = (await Filesystem.getUri({ directory: Directory.External, path: `${ASSETS_FOLDER}/${name}` })).uri;
+              } catch {
+                  // The exact received reference is still available for verification.
+              }
+          }
+          const result = adapter ? await resolveAtzPath({ kind: 'absolute', path }, {}, adapter) : undefined;
+          const readable = result?.status === 'found' && result.readability === 'verified';
+          if (!readable) console.warn('Riferimento remoto non verificato', result ?? path);
+          verified.push({ ...item, url: readable ? result.playbackUrl : '' });
+      }
+      return verified;
   };
 
   const handleRemotePlaylist = useCallback(async (songs: Song[], sfx: SfxItem[], masterPath?: string) => {
-      const processedSongs = await checkAssetsForPlaylist(songs);
-      const processedSfx = await checkAssetsForPlaylist(sfx);
-      playlistActions.loadPlaylist(processedSongs, processedSfx, "Remote Playlist", "/remote", undefined, true); // Treated as new load -> saved state
-      setAppMode('presentation'); 
-      if (masterPath) setRemoteMasterPath(masterPath);
-  }, [playlistActions]);
+      const revision = ++receivedPlaylistRevision.current;
+      const [processedSongs, processedSfx] = await Promise.all([verifyRemoteAssets(songs, masterPath), verifyRemoteAssets(sfx, masterPath)]);
+      if (revision !== receivedPlaylistRevision.current) return;
+      playlistActions.loadPlaylist(processedSongs, processedSfx, "Remote Playlist", "/remote", undefined, true);
+      setAppMode('presentation');
+      setRemoteMasterPath(masterPath);
+  }, [playlistActions, isAndroid]);
+
+  const remoteMedia = <T extends Song | SfxItem>(items: T[]): T[] => items.map(item => {
+      const result = resolvedAtzFile(item);
+      return result?.status === 'found' ? { ...item, path: result.physicalPath } : item;
+  });
 
   const handleRemoteState = useCallback((state: any) => {
       // SLAVE: SYNC FADE CONFIG & STATE
@@ -955,21 +986,34 @@ const App: React.FC = () => {
   }, [remoteSync.role, remoteSync.clientCount, playerState.isPlaying, playerState.currentTime, playerState.volume, playlistState.currentIndex, appMode, showEndTime, globalFadeDuration, playerState.isFading, sfxMasterVolume, activeSfxIndices, sfxDurations]);
 
   useEffect(() => {
+      remoteCacheOwners.current.clear();
+  }, [remoteSync.connectedIP, remoteSync.role]);
+
+  useEffect(() => {
       if (remoteSync.role === 'master' && remoteSync.clientCount > 0 && playlistState.songs.length > 0) {
-          remoteSync.sendPlaylist(playlistState.songs, playlistState.sfxItems, playlistState.sourceFilePath || undefined);
+          remoteSync.sendPlaylist(remoteMedia(playlistState.songs), remoteMedia(playlistState.sfxItems), playlistState.sourceFilePath || undefined);
       }
   }, [remoteSync.clientCount, remoteSync.role, playlistState.songs, playlistState.sfxItems, playlistState.sourceFilePath]);
 
   // --- DOWNLOAD MANAGER (MOVED FROM NETWORK MODAL) ---
   const handleDownloadMedia = async () => {
-        if (!remoteSync.connectedIP) return;
+        if (!remoteSync.connectedIP || isDownloading) return;
         setIsDownloading(true);
         setDownloadProgress(0);
         setErrorDetails([]); 
         setShowErrorDialog(false);
         setNetworkModalOpen(true); // Ensure modal is open to show progress
         
-        const allItems = [...playlistState.songs, ...playlistState.sfxItems.filter(s => s && s.url)];
+        const allItems = [...playlistState.songs.filter(song => song.type !== 'separator'), ...playlistState.sfxItems.filter(s => s && (s.path || s.url))];
+        const sourceByName = new Map<string, string>();
+        const collisions = new Set<string>();
+        for (const item of allItems) {
+            if (!item.originalFileName) continue;
+            const name = item.originalFileName.toLowerCase();
+            const source = item.path || '';
+            if (sourceByName.has(name) && sourceByName.get(name) !== source) collisions.add(name);
+            sourceByName.set(name, source);
+        }
         const total = allItems.length + (remoteMasterPath ? 1 : 0);
         
         if (total === 0) {
@@ -1001,6 +1045,7 @@ const App: React.FC = () => {
                         let masterUrl = ""; 
 
                         try {
+                            if (collisions.has(fileName.toLowerCase())) throw new Error('Nome file remoto ambiguo');
                             masterUrl = `http://${remoteSync.connectedIP}:8081/stream?path=${encodeURIComponent(item.path || "")}`;
                             const response = await fetch(masterUrl);
                             if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1098,12 +1143,21 @@ const App: React.FC = () => {
             setDownloadStatusText(`${t.download_progress} ${fileName}`);
 
             try {
-                let exists = false;
-                if(isAndroidPlatform()) {
-                    exists = (await checkLocalAsset(fileName)) !== null;
+                const cacheName = fileName.toLowerCase();
+                if (collisions.has(cacheName)) throw new Error('Nome file remoto ambiguo');
+                const owner = remoteAssetKey(item, remoteMasterPath);
+                const owned = remoteCacheOwners.current.get(cacheName) === owner;
+                let cacheVerified = false;
+                if (owned) {
+                    const adapter = getAtzLoadAdapter(true);
+                    try {
+                        const { uri } = await Filesystem.getUri({ directory: Directory.External, path: `${ASSETS_FOLDER}/${fileName}` });
+                        const result = adapter && await resolveAtzPath({ kind: 'absolute', path: uri }, {}, adapter);
+                        cacheVerified = result?.status === 'found' && result.readability === 'verified';
+                    } catch { /* An unavailable copy will be downloaded again. */ }
                 }
-                
-                if (!exists) {
+                if (!cacheVerified) {
+                    remoteCacheOwners.current.delete(cacheName);
                     const masterUrl = `http://${remoteSync.connectedIP}:8081/stream?path=${encodeURIComponent(item.path || "")}`;
                     const response = await fetch(masterUrl);
                     if (!response.ok) throw new Error("Server response " + response.status);
@@ -1119,6 +1173,7 @@ const App: React.FC = () => {
                         reader.readAsDataURL(blob);
                     });
                     await saveDownloadedAssetUniversal(fileName, base64);
+                    remoteCacheOwners.current.set(cacheName, owner);
                 }
             } catch (e: any) {
                 console.error(`Error downloading ${fileName}`, e);
@@ -1211,13 +1266,18 @@ const App: React.FC = () => {
 
   // --- RELOAD / REMAP ASSETS HANDLER ---
   // UPDATED: Now accepts optional remapped lists for Windows Client Logic
-  const handleReloadAssets = (remappedSongs?: Song[], remappedSfx?: SfxItem[]) => {
+  const handleReloadAssets = async (remappedSongs?: Song[], remappedSfx?: SfxItem[]) => {
      if (remappedSongs || remappedSfx) {
          // LOCAL REMAP MODE (WINDOWS)
-         // Directly update the playlist in memory with the new local paths
+         const revision = ++receivedPlaylistRevision.current;
+         const [songs, sfx] = await Promise.all([
+             verifyRemoteAssets(remappedSongs || playlistState.songs),
+             verifyRemoteAssets(remappedSfx || playlistState.sfxItems)
+         ]);
+         if (revision !== receivedPlaylistRevision.current) return;
          playlistActions.loadPlaylist(
-             remappedSongs || playlistState.songs, 
-             remappedSfx || playlistState.sfxItems, 
+             songs,
+             sfx,
              "Remote Playlist (Local)", 
              playlistState.sourceFilePath ?? undefined,
              playlistState.sourceDirectory,
@@ -1317,7 +1377,7 @@ const App: React.FC = () => {
       }
       
       // Live Mode or Pad Forced (Slave) or Force Play
-      if (item && item.url) {
+      if (item && sfxIsPlayable(item)) {
           if (remoteSync.role === 'slave') remoteSync.sendMasterCommand({ type: 'SFX', index });
           else performSfxPlay(index, 'local');
       }
@@ -1451,17 +1511,21 @@ const App: React.FC = () => {
     playlistActions.loadPlaylist(newSongs, newSfx, fileName, path, directory, fromDisk, script);
     const revision = playlistActions.getLoadRevision();
     if (remoteSync.role === 'master' && remoteSync.clientCount > 0) {
-        remoteSync.sendPlaylist(newSongs, newSfx, path || undefined);
+        remoteSync.sendPlaylist(remoteMedia(newSongs), remoteMedia(newSfx), path || undefined);
     }
     checkLogFileExistence();
 
-    const scriptChanged = script?.file.path !== playlistState.script?.file.path;
-    if (script && (fromDisk || scriptChanged)) {
-        const actualPath = script.file.path;
+    const scriptChanged = script?.file.path !== playlistState.script?.file.path
+        || script?.file.kind !== playlistState.script?.file.kind;
+    const scriptResolution = resolvedAtzFile(script);
+    if (script && (!scriptResolution || scriptResolution.status === 'found') && (fromDisk || scriptChanged)) {
+        const actualPath = scriptResolution?.status === 'found' ? scriptResolution.physicalPath : script.file.path;
         const sFileName = extractFileName(actualPath);
         const readScript = isAndroid
             ? Filesystem.readFile({ ...androidPlaylistLocation(actualPath, directory), encoding: Encoding.UTF8 }).then(({ data }) => data)
-            : readTextFile(actualPath, sFileName, directory);
+            : scriptResolution && window.electronAPI
+                ? window.electronAPI.readFile(actualPath)
+                : readTextFile(actualPath, sFileName, directory);
         readScript.then(html => {
             if (revision !== playlistActions.getLoadRevision()) return;
             if (typeof html !== 'string') throw new Error('Contenuto del copione non leggibile.');
@@ -1478,7 +1542,7 @@ const App: React.FC = () => {
             console.error("Errore caricamento copione:", err);
             if (revision === playlistActions.getLoadRevision()) setLoadedScriptHtml('');
         });
-    } else if (!script && (fromDisk || scriptChanged)) {
+    } else if (fromDisk || scriptChanged) {
         setLoadedScriptHtml('');
         setScriptPanelOpen(false);
     }
@@ -1557,6 +1621,7 @@ const App: React.FC = () => {
                 url: resolvedUrl,
                 path: fullPath,
                 [ATZ_PATH_KIND]: undefined,
+                [ATZ_RESOLUTION]: undefined,
                 originalFileName: fileInfo.name,
                 // FIX: Reset Metadata on Relink
                 title: removeExtension(fileInfo.name),
@@ -1609,10 +1674,11 @@ const App: React.FC = () => {
           setPickerState(prev => ({ ...prev, isOpen: false }));
           return;
       }
-      const content = playlistActions.generatePlaylistContent();
+      const snapshot = playlistActions.captureSaveSnapshot();
       const isRealWeb = Capacitor.getPlatform() === 'web' && !isElectron();
       try {
           if (isRealWeb) {
+               const content = playlistActions.generatePlaylistContent();
                parseAtz(content, isAndroid);
                const blob = new Blob([content], { type: 'application/json' });
                const url = URL.createObjectURL(blob);
@@ -1634,7 +1700,7 @@ const App: React.FC = () => {
           const save = async () => {
               try {
                   if (revision !== playlistActions.getLoadRevision()) return;
-                  await writePlaylist(fullPath, content, directory);
+                  await writePlaylist(fullPath, snapshot, directory);
                   if (revision !== playlistActions.getLoadRevision()) return;
                   setSaveSuccessModal({ isOpen: true, location: fullPath, fileName });
                   setPickerState(prev => ({ ...prev, isOpen: false }));
@@ -1848,11 +1914,10 @@ const App: React.FC = () => {
      });
   };
 
-  const handleRawSaveRequest = (content: string) => {
+  const handleRawSaveRequest = async (content: string) => {
       let parsed: ParsedAtz;
       try {
           parsed = parseAtz(content, isAndroid);
-          assertSupportedAtzPaths(parsed);
       } catch (error) {
           alert("Errore nella scaletta: " + (error as Error).message);
           return;
@@ -1876,8 +1941,17 @@ const App: React.FC = () => {
           return item && old && sameReference(old, item) ? { ...item, url: old.url, id: old.id } : item;
       });
 
-      handlePlaylistLoaded(songs, sfx, playlistState.sourceFileName, playlistState.sourceFilePath || undefined,
-          playlistState.sourceDirectory, parsed.script, false);
+      const path = playlistState.sourceFilePath ?? undefined;
+      const revision = playlistActions.getLoadRevision();
+      const resolved = await resolvePlaylistForLoad({ ...parsed, songs, sfx },
+          await getAtzLoadContext(isAndroid, path, playlistState.sourceDirectory), getAtzLoadAdapter(isAndroid));
+      if (revision !== playlistActions.getLoadRevision()) return;
+      if (resolved.issues.length) {
+          alert(resolved.issues.map(describeAtzLoadIssue).join('\n'));
+          return;
+      }
+      handlePlaylistLoaded(resolved.songs, resolved.sfx, playlistState.sourceFileName, path,
+          playlistState.sourceDirectory, resolved.script, false);
       setRawEditorOpen(false);
   };
 
@@ -2026,6 +2100,20 @@ const App: React.FC = () => {
                     onLanguageRequest={() => setSettingsModalOpen(true)} 
                     playlistFileName={playlistState.sourceFileName} 
                     isCompactView={isCompactView}
+                    compactSfxWarnings={isCompactView && appMode === 'presentation' && playlistState.sfxItems.some(sfxFileIsMissing) ? (
+                        <div className="grid grid-cols-2 gap-2">
+                            {playlistState.sfxItems.map((item, index) => item && sfxFileIsMissing(item) && (
+                                <div key={index} className="min-w-0 flex items-center gap-2 rounded-xl border border-[#D99B37] bg-[#29211B] p-2"
+                                    title={item.path || item.originalFileName}>
+                                    <AlertTriangle className="w-6 h-6 shrink-0 text-[#FFC34D]" strokeWidth={2.5} aria-hidden="true" />
+                                    <div className="min-w-0">
+                                        <div className="truncate text-xs font-bold text-white">{item.label || `SFX ${index + 1}`}</div>
+                                        <div className="truncate text-[10px] font-bold text-[#FFC34D]">{t.missing_file}</div>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    ) : undefined}
                     onToggleCompactView={() => setIsCompactView(!isCompactView)}
                     onToggleSfxPad={() => setIsSfxPadMode(!isSfxPadMode)}
                     isSfxPadMode={isSfxPadMode}
@@ -2275,7 +2363,8 @@ const App: React.FC = () => {
                                 if (isCompactView && appMode === 'presentation' && (!sfx || !sfx.url)) return null;
                                 const isPlaying = activeSfxIndices.has(idx); 
                                 const isEditingThis = editingSfxIndex === idx; 
-                                const hasFile = sfx && sfx.url;
+                                const hasFile = sfx && sfxIsPlayable(sfx);
+                                const missingFile = sfxFileIsMissing(sfx);
                                 const hasGain = sfx && sfx.customGain !== 1.0;
                                 const hasCuts = sfx && ((sfx.trimStart && sfx.trimStart > 0) || (sfx.trimEnd && sfx.trimEnd > 0));
                                 const hasFade = sfx && sfx.hasFadeOut;
@@ -2287,7 +2376,7 @@ const App: React.FC = () => {
                                         onClick={() => requestSfxPlay(idx, true)}
                                         className={`relative group rounded-xl border-2 flex flex-col items-center justify-center p-2 transition-all cursor-pointer active:scale-95 shadow-lg
                                             ${scriptPanelOpen && appMode === 'presentation' ? 'w-full h-20 shrink-0' : (isCompactView && appMode === 'presentation' ? 'w-24 h-12' : 'h-20')} 
-                                            ${hasFile
+                                            ${missingFile ? 'bg-[#29211B] border-[#D99B37]' : hasFile
                                                 ? (isPlaying 
                                                     ? 'bg-lime-900/40 border-lime-500/80 shadow-[0_0_15px_rgba(132,204,22,0.2)]' 
                                                     : isEditingThis 
@@ -2351,12 +2440,21 @@ const App: React.FC = () => {
                                             </>
                                         ) : (
                                             <>
-                                                <div className="flex flex-col items-center justify-center gap-1 opacity-50 group-hover:opacity-100 text-slate-500 overflow-hidden w-full h-full p-1">
-                                                    <Plus className="w-5 h-5 shrink-0" />
-                                                    <span className="text-[10px] font-bold text-center truncate w-full">
-                                                        {sfx && sfx.label ? sfx.label : 'ADD SFX'}
-                                                    </span>
-                                                </div>
+                                                {missingFile ? (
+                                                    <div className="flex flex-col items-center justify-center gap-0.5 overflow-hidden w-full h-full px-1"
+                                                        title={sfx?.path || sfx?.originalFileName}>
+                                                        <AlertTriangle className="w-6 h-6 shrink-0 text-[#FFC34D]" strokeWidth={2.5} aria-hidden="true" />
+                                                        <span className="text-xs font-bold text-white text-center truncate w-full">{sfx?.label || `SFX ${idx + 1}`}</span>
+                                                        <span className="text-[9px] leading-none font-bold text-[#FFC34D] truncate w-full text-center">{t.missing_file}</span>
+                                                    </div>
+                                                ) : (
+                                                    <div className="flex flex-col items-center justify-center gap-1 opacity-50 group-hover:opacity-100 text-slate-500 overflow-hidden w-full h-full p-1">
+                                                        <Plus className="w-5 h-5 shrink-0" />
+                                                        <span className="text-[10px] font-bold text-center truncate w-full">
+                                                            {sfx && sfx.label ? sfx.label : 'ADD SFX'}
+                                                        </span>
+                                                    </div>
+                                                )}
                                                 {appMode === 'editing' && (
                                                     <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                                                         <div 

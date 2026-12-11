@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { SfxItem, PlayerState, Language } from '../types';
-import { Volume2, X } from 'lucide-react';
+import { AlertTriangle, Volume2, X } from 'lucide-react';
 import { translations } from '../translations';
 import { formatTimeDetail } from '../utils/platformUtils';
+import { sfxFileIsMissing, sfxIsPlayable } from '../utils/mediaAvailability';
 
 interface SfxPadProps {
     sfxItems: SfxItem[];
@@ -92,9 +93,9 @@ export const SfxPad: React.FC<SfxPadProps> = ({
                 <div className="flex-1 grid grid-cols-3 grid-rows-3 gap-2 md:gap-4 h-full min-h-0">
                     {Array.from({ length: 9 }).map((_, idx) => {
                         const sfx = sfxItems[idx];
-                        const isPlaying = activeSfxIndices.has(idx);
-                        
-                        const hasUrl = !!(sfx && sfx.url);
+                        const hasUrl = sfxIsPlayable(sfx);
+                        const missingFile = sfxFileIsMissing(sfx);
+                        const isPlaying = !missingFile && activeSfxIndices.has(idx);
                         const hasLabel = !!(sfx && sfx.label);
                         const colorClass = hasUrl ? padColors[idx % padColors.length] : 'bg-slate-800 text-slate-600';
                         const activeStyle = isPlaying ? `${PAD_OPACITY.active} border-4 border-white shadow-[0_0_20px_rgba(255,255,255,0.4)]` : `${PAD_OPACITY.inactiveReady} border-2 border-transparent hover:opacity-100 hover:border-white/20`;
@@ -115,14 +116,15 @@ export const SfxPad: React.FC<SfxPadProps> = ({
                         return (
                             <button
                                 key={idx}
-                                disabled={isControlsDisabled || !sfx || !sfx.url}
+                                disabled={isControlsDisabled || !hasUrl}
+                                title={missingFile ? sfx?.path || sfx?.originalFileName : undefined}
                                 onClick={() => requestSfxPlay(idx)}
                                 className={`w-full h-full rounded-xl md:rounded-2xl flex flex-col items-center justify-center 
                                     transition-all relative overflow-hidden min-h-0 ${
                                         isPlaying 
                                             ? 'scale-[0.97] animate-pulse z-30' 
                                             : 'hover:scale-[1.02]'
-                                    } ${colorClass} ${emptyStyle || activeStyle} ${isControlsDisabled ? 'cursor-not-allowed' : ''}`}
+                                    } ${missingFile ? 'bg-[#29211B] border-2 border-[#D99B37] text-white' : `${colorClass} ${emptyStyle || activeStyle}`} ${isControlsDisabled ? 'cursor-not-allowed' : ''}`}
                             >
                                 <span className="text-xs md:text-sm font-bold text-white absolute top-1 left-2 md:top-2 md:left-3 z-20">
                                     {idx + 1}
@@ -132,9 +134,17 @@ export const SfxPad: React.FC<SfxPadProps> = ({
                                         {isPlaying && progressMsg ? progressMsg : formatTimeDetail(sfxDurations[idx])}
                                     </span>
                                 ) : null}
-                                <span className={`font-bold text-sm sm:text-lg md:text-2xl text-center px-1 md:px-4 z-10 break-words leading-tight ${isPlaying ? 'drop-shadow-md text-white' : (hasUrl ? 'text-current' : 'text-slate-300')}`}>
-                                    {sfx && sfx.label ? sfx.label : `SFX ${idx + 1}`}
-                                </span>
+                                {missingFile ? (
+                                    <div className="flex flex-col items-center justify-center gap-1 min-w-0 w-full px-1">
+                                        <AlertTriangle className="w-7 h-7 md:w-10 md:h-10 shrink-0 text-[#FFC34D]" strokeWidth={2.5} aria-hidden="true" />
+                                        <span className="w-full truncate text-center text-sm md:text-xl font-bold text-white">{sfx?.label || `SFX ${idx + 1}`}</span>
+                                        <span className="w-full truncate text-center text-[10px] md:text-xs font-bold text-[#FFC34D]">{t.missing_file}</span>
+                                    </div>
+                                ) : (
+                                    <span className={`font-bold text-sm sm:text-lg md:text-2xl text-center px-1 md:px-4 z-10 break-words leading-tight ${isPlaying ? 'drop-shadow-md text-white' : (hasUrl ? 'text-current' : 'text-slate-300')}`}>
+                                        {sfx && sfx.label ? sfx.label : `SFX ${idx + 1}`}
+                                    </span>
+                                )}
                                 {isPlaying && (
                                     <>
                                         <div 

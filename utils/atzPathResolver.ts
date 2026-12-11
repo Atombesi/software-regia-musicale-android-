@@ -83,7 +83,7 @@ function decodeFileUri(value: string, platform: AtzHost): string | null {
     }
 }
 
-function readAbsolute(value: string, platform: AtzHost): AbsolutePath | null {
+export function readAtzAbsolutePath(value: string, platform: AtzHost): AbsolutePath | null {
     const path = /^file:/i.test(value) ? decodeFileUri(value, platform) : value;
     return path === null ? null : absolutePath(path, platform);
 }
@@ -111,7 +111,7 @@ export function atzFileUrl(physicalPath: string, platform: AtzHost): string {
 function getCandidates(reference: AtzFile, context: AtzResolutionContext, platform: AtzHost): Candidate[] {
     const { kind, path } = reference;
     if (kind === 'absolute' || kind === 'legacy') {
-        const absolute = readAbsolute(path, platform);
+        const absolute = readAtzAbsolutePath(path, platform);
         if (absolute?.parts.length) return [{ physicalPath: formatPath(absolute) }];
         if (kind === 'absolute') return [];
     }
@@ -119,7 +119,7 @@ function getCandidates(reference: AtzFile, context: AtzResolutionContext, platfo
     const parts = relativeParts(path, platform);
     if (!parts) return [];
     if (kind === 'atz-relative') {
-        const atz = context.atzPath && readAbsolute(context.atzPath, platform);
+        const atz = context.atzPath && readAtzAbsolutePath(context.atzPath, platform);
         if (!atz || !atz.parts.length) return [];
         const directory = { root: atz.root, parts: atz.parts.slice(0, -1) };
         return [{
@@ -133,10 +133,15 @@ function getCandidates(reference: AtzFile, context: AtzResolutionContext, platfo
         : context.legacyRoots ?? [];
     const candidates = new Set<string>();
     for (const root of roots) {
-        const directory = readAbsolute(root, platform);
+        const directory = readAtzAbsolutePath(root, platform);
         if (directory) candidates.add(formatPath({ root: directory.root, parts: [...directory.parts, ...parts] }));
     }
     return [...candidates].map(physicalPath => ({ physicalPath }));
+}
+
+export function atzReferencePath(reference: AtzFile, context: AtzResolutionContext, platform: AtzHost): string | undefined {
+    const candidates = getCandidates(reference, context, platform);
+    return candidates.length === 1 ? candidates[0].physicalPath : undefined;
 }
 
 function isWithin(directory: AbsolutePath, file: AbsolutePath): boolean {
