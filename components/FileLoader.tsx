@@ -14,7 +14,7 @@ import { windowsPlaylistPath } from '../utils/windowsFileUtils';
 import { AppGlobals } from '../globals'; 
 
 interface FileLoaderProps {
-  onPlaylistLoaded: (songs: Song[], sfx: SfxItem[], sourceFileName?: string, sourcePath?: string, sourceDirectory?: Directory, script?: AtzScript | null) => void;
+  onPlaylistLoaded: (songs: Song[], sfx: SfxItem[], sourceFileName?: string, sourcePath?: string, sourceDirectory?: Directory, script?: AtzScript | null) => void | boolean | Promise<void | boolean>;
   onOpenInfo: () => void;
   onClose?: () => void;
   pickerMode?: boolean;
@@ -417,7 +417,9 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           request => setPendingRelink({ request, fileName, path, directory }));
   };
 
-  const finishLoading = (resolvedSongs: Song[], resolvedSfx: SfxItem[], fileName: string, path: string, directory: Directory, script?: AtzScript | null) => {
+  const finishLoading = async (resolvedSongs: Song[], resolvedSfx: SfxItem[], fileName: string, path: string, directory: Directory, script?: AtzScript | null) => {
+      const accepted = await onPlaylistLoaded(resolvedSongs, resolvedSfx, fileName, path, directory, script);
+      if (accepted === false) return;
       let historyPath = path;
       // FIX: SU ANDROID NON RISOLVIAMO URI ASSOLUTI PER LO STORICO, USIAMO IL PATH RELATIVO
       if (!isAndroid) {
@@ -440,7 +442,6 @@ const FileLoader: React.FC<FileLoaderProps> = ({
       setSaveFileName(fileName);
       setCurrentPath(getDirectoryPath(path));
 
-      onPlaylistLoaded(resolvedSongs, resolvedSfx, fileName, path, directory, script);
   };
 
   const handleRelinkSelect = async (_file: FileInfo, fullPath: string) => {
@@ -456,7 +457,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
           await finishAtzRelink(request, selected.atzPath ?? fullPath, context, getAtzLoadAdapter(isAndroid), finish);
       } catch (error) {
           console.error("Errore ricollegamento:", error);
-          finish(request.resolved);
+          await finish(request.resolved);
       } finally {
           setRelinkMode(false);
           setIsProcessing(false);
@@ -846,7 +847,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
                         <button
                             onClick={() => {
                                 const { request: { resolved }, fileName, path, directory } = pendingRelink;
-                                finishLoading(resolved.songs, resolved.sfx, fileName, path, directory, resolved.script);
+                                void finishLoading(resolved.songs, resolved.sfx, fileName, path, directory, resolved.script);
                                 setPendingRelink(null);
                             }}
                             className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg font-bold border border-slate-700"

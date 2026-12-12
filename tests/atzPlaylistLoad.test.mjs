@@ -317,3 +317,33 @@ test('Android save uses ATZ-relative inside the show, storage-relative outside i
         ref('Audio/Uno.wav'), ref('Other/Esterno.wav', 'android-storage-relative'), ref('/storage/A1B2/Disco.wav', 'absolute')
     ]);
 });
+
+test('PDF association uses the ATZ v1 script field and keeps the same target across Save As', async () => {
+    const pdf = root + 'Copioni/Atto 1.pdf';
+    const adapter = fake({ [pdf]: 'verified' });
+    const data = playlist([], slots(), { file: ref(pdf, 'absolute') });
+    const saved = await prepareAtzSave(data, context, context, adapter, false);
+    assert.deepEqual(JSON.parse(saved.content).script, { file: ref('Copioni/Atto 1.pdf') });
+    const elsewhere = await prepareAtzSave(saved.snapshot, context, { atzPath: 'C:/Altra/Prova.ATZ' }, adapter, false);
+    assert.deepEqual(JSON.parse(elsewhere.content).script, { file: ref(pdf, 'absolute') });
+    assert.equal(JSON.parse(saved.content).version, 1);
+});
+
+test('ATZ opening awaits the application handoff even if there is only an associated PDF', async () => {
+    let release;
+    let entered;
+    const pending = new Promise(resolve => { release = resolve; });
+    const arrived = new Promise(resolve => { entered = resolve; });
+    const data = playlist([], slots(), { file: ref('copione.pdf') });
+    let completed = false;
+    const open = beginAtzOpen(data, context, fake({}), async result => {
+        assert.equal(resolvedAtzFile(result.script).status, 'missing');
+        entered();
+        await pending;
+    }, () => assert.fail('Unexpected relink')).then(() => { completed = true; });
+    await arrived;
+    assert.equal(completed, false);
+    release();
+    await open;
+    assert.equal(completed, true);
+});

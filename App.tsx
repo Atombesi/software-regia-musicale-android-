@@ -52,13 +52,57 @@ import { SfxPad } from './components/SfxPad';
 import ChatModal from './components/modals/ChatModal'; 
 import RenameModal from './components/modals/RenameModal';
 import ScriptPanel from './components/ScriptPanel'; 
-import { FileText } from 'lucide-react';
+import { ExternalLink, FileText } from 'lucide-react';
 import { APP_VERSION } from './version';
 
 const App: React.FC = () => {
   // LANGUAGE STATE
   const [language, setLanguage] = useState<Language>('it');
   const [settingsModalOpen, setSettingsModalOpen] = useState(false); 
+  const windowsPdfScript = isElectron() && /Windows NT/i.test(navigator.userAgent);
+  const pdfPlaylistSession = useRef(0);
+  const pdfPlaylistChanging = useRef(false);
+  const [pdfScriptPaused, setPdfScriptPaused] = useState(false);
+
+  useEffect(() => {
+      const electron = window.electronAPI;
+      if (!windowsPdfScript || !electron) return;
+      let active = true;
+      let updated = false;
+      const unsubscribe = electron.onPdfScriptPaused(paused => {
+          updated = true;
+          setPdfScriptPaused(paused);
+      });
+      void electron.isPdfScriptPaused().then(paused => {
+          if (active && !updated) setPdfScriptPaused(paused);
+      }).catch(console.error);
+      return () => { active = false; unsubscribe(); };
+  }, [windowsPdfScript]);
+
+  const beginPdfPlaylistSession = useCallback(async () => {
+      if (!windowsPdfScript) return true;
+      if (pdfPlaylistChanging.current) return false;
+      pdfPlaylistChanging.current = true;
+      try {
+          const session = await window.electronAPI?.newPdfPlaylist();
+          if (session === null || session === undefined) return false;
+          pdfPlaylistSession.current = session;
+          return true;
+      } catch (error) {
+          console.error('Cambio scaletta PDF:', error);
+          window.alert('Impossibile completare il cambio di scaletta.');
+          return false;
+      } finally {
+          pdfPlaylistChanging.current = false;
+      }
+  }, [windowsPdfScript]);
+
+  function showPdfScript() {
+      void window.electronAPI?.showPdfScript().catch(error => {
+          console.error('Apertura copione PDF:', error);
+          window.alert('Impossibile aprire il visualizzatore PDF.');
+      });
+  }
   const [scriptPanelOpen, setScriptPanelOpen] = useState(false); // NEW STATE FOR SCRIPT PANEL
   const [loadedScriptHtml, setLoadedScriptHtml] = useState<string>(''); // NEW STATE FOR LOADED SCRIPT
   const t = translations[language];
@@ -159,6 +203,21 @@ const App: React.FC = () => {
 
   // --- HOOK: DATA MANAGEMENT ---
   const { state: playlistState, actions: playlistActions } = usePlaylistManager();
+  const setPlaylistScript = playlistActions.setScript;
+
+  useEffect(() => {
+      if (!windowsPdfScript) return;
+      return window.electronAPI?.onPdfScriptOpened((file, session) => {
+          if (session !== pdfPlaylistSession.current) return;
+          setPlaylistScript(previous => {
+              const resolved = resolvedAtzFile(previous);
+              const current = resolved?.status === 'found' ? resolved.physicalPath : previous?.file.path;
+              const normalize = (path: string) => path.replace(/\\/g, '/').toLowerCase();
+              if (current && normalize(current) === normalize(file)) return previous;
+              return { file: { kind: 'absolute', path: file } };
+          });
+      });
+  }, [setPlaylistScript, windowsPdfScript]);
 
   // EDITING STATE
   const [selectedSfxIndex, setEditingSfxIndex] = useState<number | null>(null);
@@ -293,7 +352,7 @@ const App: React.FC = () => {
   };
 
   // PICKER MODAL STATE
-  const [pickerState, setPickerState] = useState<{isOpen: boolean; target: 'track' | 'sfx' | 'relink' | 'save' | 'save_config'; index?: number}>({isOpen: false, target: 'track'});
+  const [pickerState, setPickerState] = useState<{isOpen: boolean; target: 'track' | 'sfx' | 'relink' | 'save' | 'save_config' | 'load'; index?: number}>({isOpen: false, target: 'track'});
 
   // Modals
   const [confirmModal, setConfirmModal] = useState<{isOpen: boolean; title: string; message: string; action: () => void; confirmText?: string; cancelText?: string}>({isOpen: false, title: '', message: '', action: () => {}});
@@ -818,10 +877,18 @@ const App: React.FC = () => {
 
   const handleRemotePlaylist = useCallback((songs: Song[], sfx: SfxItem[], masterPath?: string) => {
       const revision = ++receivedPlaylistRevision.current;
+      const previousRemote = remotePlaylistPending.current;
       const pending = (async () => {
           const [processedSongs, processedSfx] = await Promise.all([verifyRemoteAssets(songs, masterPath), verifyRemoteAssets(sfx, masterPath)]);
           if (revision !== receivedPlaylistRevision.current) return;
-          playlistActions.loadPlaylist(processedSongs, processedSfx, "Remote Playlist", "/remote", undefined, true);
+          if (windowsPdfScript) await previousRemote?.catch(() => undefined);
+          if (revision !== receivedPlaylistRevision.current) return;
+          const priorRemote = loadedRemotePlaylist.current;
+          const sameRemote = priorRemote?.loadRevision === playlistActions.getLoadRevision() && priorRemote?.masterPath === masterPath;
+          if (windowsPdfScript && !sameRemote && !await beginPdfPlaylistSession()) return;
+          if (revision !== receivedPlaylistRevision.current) return;
+          playlistActions.loadPlaylist(processedSongs, processedSfx, "Remote Playlist", "/remote", undefined, true,
+              windowsPdfScript && sameRemote ? playlistState.script : undefined);
           loadedRemotePlaylist.current = {
               masterPath,
               loadRevision: playlistActions.getLoadRevision(),
@@ -832,7 +899,7 @@ const App: React.FC = () => {
       })();
       remotePlaylistPending.current = pending;
       return pending;
-  }, [playlistActions, isAndroid]);
+  }, [playlistActions, playlistState.script, isAndroid, windowsPdfScript, beginPdfPlaylistSession]);
 
   const remoteMedia = <T extends Song | SfxItem>(items: T[]): T[] => items.map(item => {
       const result = resolvedAtzFile(item);
@@ -1506,7 +1573,7 @@ const App: React.FC = () => {
       }
   };
 
-  const handlePlaylistLoaded = (
+  const handlePlaylistLoaded = async (
       newSongs: Song[], 
       newSfx: SfxItem[], 
       fileName?: string, 
@@ -1515,6 +1582,7 @@ const App: React.FC = () => {
       script?: AtzScript | null,
       fromDisk: boolean = true
   ) => {
+    if (windowsPdfScript && fromDisk && !await beginPdfPlaylistSession()) return false;
     audioControls.hardReset();
     if (audioRef.current) audioRef.current.src = "";
     // RESET TIMER ON LOAD
@@ -1551,7 +1619,26 @@ const App: React.FC = () => {
     const scriptChanged = script?.file.path !== playlistState.script?.file.path
         || script?.file.kind !== playlistState.script?.file.kind;
     const scriptResolution = resolvedAtzFile(script);
-    if (script && (!scriptResolution || scriptResolution.status === 'found') && (fromDisk || scriptChanged)) {
+    const scriptPath = scriptResolution?.status === 'found' ? scriptResolution.physicalPath : script?.file.path;
+    const scriptIsPdf = !!scriptPath && /\.pdf$/i.test(scriptPath);
+    if (windowsPdfScript) {
+        if (fromDisk) setPickerState(previous => previous.target === 'load' ? { ...previous, isOpen: false } : previous);
+        if (script && !scriptIsPdf && (fromDisk || scriptChanged)) {
+            window.alert('Questa scaletta fa riferimento a un copione in un formato precedente. Su Windows puoi aprire un PDF dal comando Copione.');
+        }
+        if (fromDisk && scriptIsPdf) {
+            if (scriptResolution?.status === 'found' && scriptResolution.readability === 'verified') {
+                void window.electronAPI?.openAssociatedPdf(scriptResolution.physicalPath, pdfPlaylistSession.current).catch(error => {
+                    console.error('Apertura copione associato:', error);
+                    window.alert('Impossibile aprire il copione PDF associato alla scaletta.');
+                });
+            } else {
+                window.alert('Il copione PDF associato alla scaletta non è disponibile. Puoi scegliere un altro PDF dal comando Copione.');
+            }
+        }
+        return true;
+    }
+    if (script && !(isAndroid && scriptIsPdf) && (!scriptResolution || scriptResolution.status === 'found') && (fromDisk || scriptChanged)) {
         const actualPath = scriptResolution?.status === 'found' ? scriptResolution.physicalPath : script.file.path;
         const sFileName = extractFileName(actualPath);
         const readScript = isAndroid
@@ -1581,7 +1668,8 @@ const App: React.FC = () => {
     }
   };
 
-  const handleLoadSingle = (file: File) => {
+  const handleLoadSingle = async (file: File) => {
+      if (windowsPdfScript && !await beginPdfPlaylistSession()) return;
       const newSong: Song = { id: `manual-${Date.now()}`, title: removeExtension(file.name), url: URL.createObjectURL(file), artist: 'Manual Load', originalFileName: file.name, type: 'audio' };
       audioControls.hardReset();
       setEditingSfxIndex(null);
@@ -1701,7 +1789,8 @@ const App: React.FC = () => {
           confirmText: t.btn_confirm,
           cancelText: t.btn_cancel,
           action: () => {
-              playlistActions.clearPlaylist(); 
+              if (windowsPdfScript) setPickerState({ isOpen: true, target: 'load' });
+              else playlistActions.clearPlaylist();
               setConfirmModal(prev => ({...prev, isOpen: false}));
           }
       });
@@ -1990,7 +2079,7 @@ const App: React.FC = () => {
           alert(resolved.issues.map(describeAtzLoadIssue).join('\n'));
           return;
       }
-      handlePlaylistLoaded(resolved.songs, resolved.sfx, playlistState.sourceFileName, path,
+      await handlePlaylistLoaded(resolved.songs, resolved.sfx, playlistState.sourceFileName, path,
           playlistState.sourceDirectory, resolved.script, false);
       setRawEditorOpen(false);
   };
@@ -2014,7 +2103,7 @@ const App: React.FC = () => {
           <div className="h-screen w-screen bg-slate-950 flex justify-center overflow-hidden relative">
             <div className="h-full w-full flex flex-col transition-all duration-300">
                 <FileLoader 
-                    onPlaylistLoaded={handlePlaylistLoaded} 
+                    onPlaylistLoaded={handlePlaylistLoaded}
                     onOpenInfo={() => setInfoModalOpen(true)}
                     initialPath={lastExplorerPath}
                     onPathChange={setLastExplorerPath}
@@ -2091,10 +2180,10 @@ const App: React.FC = () => {
                   <div className="w-full h-full flex items-center justify-center p-6">
                       <div className="w-full h-full max-w-5xl bg-slate-950 rounded-2xl shadow-2xl overflow-hidden border border-slate-800">
                           <FileLoader 
-                              pickerMode={pickerState.target !== 'save' && pickerState.target !== 'save_config'} 
+                              pickerMode={pickerState.target !== 'save' && pickerState.target !== 'save_config' && pickerState.target !== 'load'}
                               onClose={() => setPickerState(prev => ({...prev, isOpen: false}))}
                               onFileSelect={handlePickerSelect}
-                              onPlaylistLoaded={() => {}} 
+                              onPlaylistLoaded={pickerState.target === 'load' ? handlePlaylistLoaded : () => {}}
                               onOpenInfo={() => {}} 
                               initialPath={pickerState.target === 'save' && playlistState.sourceFilePath
                                   ? EstraiPath(playlistState.sourceFilePath) || (isAndroid ? '.' : '') : lastExplorerPath}
@@ -2176,6 +2265,10 @@ const App: React.FC = () => {
                     isNotesPinned={notesPinned || !!(loadedScriptHtml && loadedScriptHtml.trim())}
                     hasScript={!!(loadedScriptHtml && loadedScriptHtml.trim())}
                     onRequestOpenScript={() => {
+                        if (windowsPdfScript) {
+                            showPdfScript();
+                            return;
+                        }
                         setScriptPanelOpen(true);
                         if (!isAndroid) setNotesPinned(true);
                     }}
@@ -2751,7 +2844,16 @@ const App: React.FC = () => {
       )}
 
       {/* SCRIPT WINDOW (Fase 1) */}
-      {scriptPanelOpen && (() => {
+      {windowsPdfScript && pdfScriptPaused && (
+          <div className="fixed bottom-28 right-4 z-[110]">
+              <button type="button" onClick={showPdfScript}
+                  className="flex items-center gap-2 px-4 py-2 bg-slate-800 border border-emerald-500/50 hover:border-emerald-500 rounded-full shadow-lg shadow-emerald-900/20 text-emerald-400 font-bold transition-all">
+                  <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                  Copione in pausa
+              </button>
+          </div>
+      )}
+      {!windowsPdfScript && scriptPanelOpen && (() => {
           const geometry = playlistState.script?.window;
 
           return (

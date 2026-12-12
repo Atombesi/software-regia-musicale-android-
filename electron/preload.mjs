@@ -20,6 +20,20 @@ try {
     createDir: (path) => ipcRenderer.invoke('dir:create', path),
     exists: (path) => ipcRenderer.invoke('file:exists', path),
     maximize: () => ipcRenderer.invoke('window:maximize'),
+    showPdfScript: () => ipcRenderer.invoke('pdf-script:show'),
+    newPdfPlaylist: () => ipcRenderer.invoke('pdf-script:new-playlist'),
+    openAssociatedPdf: (file, sessionId) => ipcRenderer.invoke('pdf-script:open-associated', file, sessionId),
+    onPdfScriptOpened: callback => {
+      const listener = (_event, file, sessionId) => callback(file, sessionId);
+      ipcRenderer.on('pdf-script:opened', listener);
+      return () => { ipcRenderer.removeListener('pdf-script:opened', listener); };
+    },
+    isPdfScriptPaused: () => ipcRenderer.invoke('pdf-script:paused'),
+    onPdfScriptPaused: callback => {
+      const listener = (_event, paused) => callback(paused);
+      ipcRenderer.on('pdf-script:paused-changed', listener);
+      return () => { ipcRenderer.removeListener('pdf-script:paused-changed', listener); };
+    },
     
     // SERVER (V2.0)
     server: {

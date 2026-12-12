@@ -109,12 +109,12 @@ export interface PendingAtzRelink {
 
 export async function beginAtzOpen(
     parsed: ParsedAtz, context: AtzResolutionContext, adapter: AtzPathAdapter | undefined,
-    finish: (resolved: ResolvedPlaylist) => void, requestRelink: (pending: PendingAtzRelink) => void
+    finish: (resolved: ResolvedPlaylist) => void | Promise<void>, requestRelink: (pending: PendingAtzRelink) => void
 ) {
     const resolved = await resolvePlaylistForLoad(parsed, context, adapter);
     const first = resolved.songs.find(song => song.type !== 'separator');
     if (!first || first.url) {
-        finish(resolved);
+        await finish(resolved);
         return;
     }
     const path = first.originalFileName || first.path || first.url;
@@ -123,10 +123,10 @@ export async function beginAtzOpen(
 
 export async function finishAtzRelink(
     pending: PendingAtzRelink, selectedPath: string, context: AtzResolutionContext, adapter: AtzPathAdapter | undefined,
-    finish: (resolved: ResolvedPlaylist) => void
+    finish: (resolved: ResolvedPlaylist) => void | Promise<void>
 ) {
     if (!adapter) {
-        finish(pending.resolved);
+        await finish(pending.resolved);
         return;
     }
     const selected = await resolveAtzPath({ kind: 'absolute', path: selectedPath }, context, adapter);
@@ -142,7 +142,7 @@ export async function finishAtzRelink(
         }
     }
     const move = moves.size === 1 ? moves.values().next().value : undefined;
-    finish(move ? await resolvePlaylistForLoad(pending.parsed, context, adapter, move) : pending.resolved);
+    await finish(move ? await resolvePlaylistForLoad(pending.parsed, context, adapter, move) : pending.resolved);
 }
 
 export function resolvedAtzFile(item: Song | SfxItem | AtzScript | null | undefined) {

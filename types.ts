@@ -53,6 +53,12 @@ declare global {
   interface Window {
     electronAPI?: {
       atzPathProbe: WindowsAtzProbe;
+      showPdfScript: () => Promise<void>;
+      newPdfPlaylist: () => Promise<number | null>;
+      openAssociatedPdf: (file: string, sessionId: number) => Promise<void>;
+      onPdfScriptOpened: (callback: (file: string, sessionId: number) => void) => () => void;
+      isPdfScriptPaused: () => Promise<boolean>;
+      onPdfScriptPaused: (callback: (paused: boolean) => void) => () => void;
       saveDialog: (defaultName: string) => Promise<string | null>;
       selectFolder: () => Promise<string | null>; // NEW: Select Folder Dialog
       readFile: (path: string) => Promise<string>;
