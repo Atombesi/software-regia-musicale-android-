@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, Menu, MenuItem, net, protocol, session } from 'electron';
+import { BrowserWindow, ipcMain, net, protocol, session } from 'electron';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,7 +15,7 @@ if (process.platform === 'win32') {
     }]);
 }
 
-export function addPdfScriptMenu(distDirectory, mainWindow) {
+export function registerPdfScriptWindow(distDirectory, mainWindow) {
     if (process.platform !== 'win32' || !existsSync(path.join(distDirectory, 'pdf-script.html'))) return;
 
     const viewerSession = session.fromPartition('atz-pdf-viewer');
@@ -178,11 +178,4 @@ export function addPdfScriptMenu(distDirectory, mainWindow) {
         }
         window.hide();
     });
-
-    const menu = Menu.getApplicationMenu() ?? new Menu();
-    menu.append(new MenuItem({
-        label: 'Sperimentale',
-        submenu: [{ label: 'Copione PDF…', accelerator: 'Ctrl+Alt+P', click: open }],
-    }));
-    Menu.setApplicationMenu(menu);
 }

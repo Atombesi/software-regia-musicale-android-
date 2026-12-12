@@ -5,7 +5,7 @@ import { createReadStream, existsSync } from 'fs';
 import { constants } from 'fs'; 
 import { fileURLToPath, pathToFileURL } from 'url';
 import { dispatchWindowsAtzProbe } from './atzPathProbe.mjs';
-import { addPdfScriptMenu } from './pdfScriptWindow.mjs';
+import { registerPdfScriptWindow } from './pdfScriptWindow.mjs';
 import { WebSocketServer } from 'ws';
 import http from 'http';
 import os from 'os';
@@ -408,7 +408,7 @@ app.whenReady().then(() => {
   });
 
   createWindow();
-  addPdfScriptMenu(path.join(__dirname, '../dist'), mainWindow);
+  registerPdfScriptWindow(path.join(__dirname, '../dist'), mainWindow);
 
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
