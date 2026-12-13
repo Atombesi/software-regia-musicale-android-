@@ -1,4 +1,4 @@
-import { cp } from 'node:fs/promises';
+import { cp, rename } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -16,14 +16,25 @@ const localPdfAssets: Plugin = {
   },
 };
 
+const androidPdfEntry: Plugin = {
+  name: 'android-pdf-entry',
+  apply: 'build',
+  async writeBundle({ dir }) {
+    const output = resolve(dir ?? 'dist');
+    await rename(resolve(output, 'android-pdf.html'), resolve(output, 'index.html'));
+  },
+};
+
 export default defineConfig(({ mode }) => {
   const windowsBuild = mode === 'windows';
+  const androidPdfBuild = mode === 'android-pdf';
   return {
-    plugins: windowsBuild ? [react(), localPdfAssets] : [react()],
+    plugins: androidPdfBuild ? [react(), localPdfAssets, androidPdfEntry] : [react(), localPdfAssets],
     base: './',
     build: {
       outDir: 'dist',
       emptyOutDir: true,
+      ...(androidPdfBuild && { rollupOptions: { input: resolve('android-pdf.html') } }),
       ...(windowsBuild && {
         rollupOptions: {
           input: { main: resolve('index.html'), pdfScript: resolve('pdf-script.html') },

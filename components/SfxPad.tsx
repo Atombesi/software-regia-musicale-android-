@@ -16,6 +16,7 @@ interface SfxPadProps {
     onClose: () => void;
     isAndroid: boolean;
     isPadForced?: boolean;
+    onOpenScript?: () => void;
     getSfxRemaining?: (index: number) => { seconds: number; percent: number } | undefined;
     sfxDurations?: { [index: number]: number };
 }
@@ -53,6 +54,7 @@ export const SfxPad: React.FC<SfxPadProps> = ({
     onClose,
     isAndroid,
     isPadForced,
+    onOpenScript,
     getSfxRemaining,
     sfxDurations = {}
 }) => {
@@ -156,6 +158,12 @@ export const SfxPad: React.FC<SfxPadProps> = ({
                     })}
                 </div>
                 
+                {onOpenScript && (
+                    <button type="button" onClick={onOpenScript}
+                        className="absolute right-0 top-7 w-16 -translate-y-full rounded border border-slate-400 bg-slate-700 py-1 text-[10px] font-bold text-white shadow-sm active:bg-slate-600 sm:w-20 md:w-24">
+                        COPIONE
+                    </button>
+                )}
                 {/* Volume Slider & Close Button - Vertical */}
                 <div className="relative w-16 sm:w-20 md:w-24 bg-slate-800 rounded-xl md:rounded-2xl py-6 flex flex-col items-center justify-between shadow-xl border border-slate-700 h-full min-h-0 shrink-0">
                     {!isPadForced && (

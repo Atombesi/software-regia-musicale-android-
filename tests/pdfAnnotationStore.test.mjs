@@ -1,9 +1,11 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { digest, pdfAnnotationStore, validPdfAnnotations } from '../electron/pdfAnnotationStore.mjs';
+
+import { matches, parsePdfAnnotationSidecar } from '../electron/pdfAnnotationSchema.mjs';
 
 const pdf = Buffer.from('%PDF fixture');
 const identity = { sha256: digest(pdf), pages: 2 };
@@ -95,4 +97,21 @@ test('schema rejects invalid pages, HTML colors, non-horizontal strokes and dupl
     assert.equal(validPdfAnnotations({ ...data, postIts: [{ ...note, background: 'url(file:///)' }] }, 2), false);
     assert.equal(validPdfAnnotations({ ...data, highlights: [{ ...highlight, end: { ...highlight.end, y: 30 } }] }, 2), false);
     assert.equal(validPdfAnnotations({ ...data, postIts: [note, note] }, 2), false);
+});
+
+test('shared reader accepts Windows sidecars and verifies byte hash and page count separately', async t => {
+    const { store, sidecar } = await fixture(t);
+    await store.load();
+    await store.save(data);
+    const text = await readFile(sidecar, 'utf8');
+    const parsed = parsePdfAnnotationSidecar(text);
+    assert.equal(parsed.status, 'valid');
+    assert.equal(matches(parsed.data, identity), true);
+    assert.equal(matches(parsed.data, { ...identity, sha256: digest(Buffer.from('different PDF')) }), false);
+    assert.equal(matches(parsed.data, { ...identity, pages: 3 }), false);
+    assert.deepEqual(parsed.data.postIts, [note]);
+    assert.deepEqual(parsed.data.highlights, [highlight]);
+    assert.equal(parsePdfAnnotationSidecar(text.replace('"version": 1', '"version": 2')).status, 'blocked');
+    assert.equal(parsePdfAnnotationSidecar(text.replace('"page": 2', '"page": 3')).status, 'corrupt');
+    assert.equal(parsePdfAnnotationSidecar('{').status, 'corrupt');
 });

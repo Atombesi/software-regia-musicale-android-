@@ -9,7 +9,8 @@ import { registerPdfScriptWindow } from './pdfScriptWindow.mjs';
 import { WebSocketServer } from 'ws';
 import http from 'http';
 import os from 'os';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import { canReadPadScript, canReadPlaylistMedia, canSendRemoteCommand } from './remotePadPermissions.mjs';
 
 // Ricostruzione di __dirname in ESM
 const __filename = fileURLToPath(import.meta.url);
@@ -25,7 +26,102 @@ const WS_PORT = 8080;
 const HTTP_PORT = 8081;
 
 // --- SECURITY VARIABLES ---
-let serverPin = ""; // Stores the current session PIN
+let serverPin = "";
+let remoteMediaPaths = new Set();
+let remoteScript;
+let remotePlaylist;
+const remoteStreams = new Set();
+const annotationSuffix = '.annotazioni.json';
+const normalizedIp = address => address?.replace('::ffff:', '');
+
+function sendPadScript(ws) {
+    const mode = connectedClients.get(ws)?.permissionMode;
+    if (ws.readyState === 1 && ws.padScriptSupport) {
+        ws.send(JSON.stringify({
+            type: 'SYNC_PAD_SCRIPT',
+            script: canReadPadScript(mode) && remoteScript ? { id: remoteScript.id, name: remoteScript.name } : null,
+        }));
+    }
+}
+
+function closeRevokedStreams() {
+    for (const stream of remoteStreams) {
+        if (!stream.allowed()) stream.close();
+    }
+}
+
+async function serveRemoteFile(req, res, url) {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'OPTIONS') {
+        res.writeHead(204, { 'Access-Control-Allow-Headers': 'Authorization', 'Access-Control-Allow-Methods': 'GET, OPTIONS' }).end();
+        return;
+    }
+    const token = req.headers.authorization;
+    const ip = normalizedIp(req.socket.remoteAddress);
+    const client = () => {
+        const peers = [...connectedClients].filter(([ws, info]) => ws.readyState === 1 && info.ip === ip);
+        if (token) return peers.find(([ws, info]) => info.permissionConfirmed && token === 'Bearer ' + ws.downloadToken)?.[1];
+        const [legacy] = peers;
+        return url.pathname === '/stream' && peers.length === 1 && legacy[1].permissionConfirmed
+            && !legacy[0].authenticatedDownloads && canReadPlaylistMedia(legacy[1].permissionMode) ? legacy[1] : undefined;
+    };
+    const scriptRequest = url.pathname === '/pad-resource';
+    const fileKind = url.searchParams.get('file');
+    const script = remoteScript;
+    const filePath = scriptRequest
+        ? (script && (fileKind === 'pdf' || fileKind === 'annotations') && url.searchParams.get('id') === script.id
+            ? script.file + (fileKind === 'annotations' ? annotationSuffix : '') : undefined)
+        : url.searchParams.get('path');
+    const permitted = () => {
+        const mode = client()?.permissionMode;
+        return scriptRequest ? canReadPadScript(mode) : canReadPlaylistMedia(mode);
+    };
+    const stillOffered = () => scriptRequest ? script === remoteScript : remoteMediaPaths.has(filePath);
+    if (req.method !== 'GET' || !permitted()) { res.writeHead(403).end(); return; }
+    if (!filePath || !stillOffered()) {
+        res.writeHead(404).end();
+        return;
+    }
+    try {
+        const canonical = await fs.realpath(filePath);
+        const info = await fs.stat(canonical);
+        if (!info.isFile() || (!scriptRequest && /\.(pdf|json)$/i.test(canonical))
+                || (scriptRequest && fileKind === 'annotations' && !(await fs.lstat(filePath)).isFile())) {
+            res.writeHead(404).end();
+            return;
+        }
+        if (!permitted() || !stillOffered()) {
+            res.writeHead(403).end();
+            return;
+        }
+        const stream = createReadStream(canonical);
+        const transfer = { allowed: () => permitted() && stillOffered(), close: () => res.destroy() };
+        remoteStreams.add(transfer);
+        res.once('close', () => {
+            remoteStreams.delete(transfer);
+            stream.destroy();
+        });
+        stream.once('error', () => {
+            if (res.headersSent) res.destroy();
+            else res.writeHead(404).end();
+        });
+        stream.once('open', () => {
+            if (res.destroyed || !permitted() || !stillOffered()) {
+                stream.destroy();
+                if (!res.destroyed) res.writeHead(403).end();
+                return;
+            }
+            res.writeHead(200, {
+                'Content-Type': scriptRequest ? (fileKind === 'pdf' ? 'application/pdf' : 'application/json') : 'audio/mpeg',
+                'Content-Length': info.size,
+            });
+            stream.pipe(res);
+        });
+    } catch (error) {
+        res.writeHead(error.code === 'ENOENT' ? 404 : 403).end();
+    }
+} // Stores the current session PIN
 
 // --- UTILS ---
 function getLocalIPs() {
@@ -54,7 +150,7 @@ function startServer(pin = "") {
     if (wss) return { ips: getLocalIPs(), port: WS_PORT };
 
     serverPin = pin; // Set the PIN for this session
-    console.log(`Starting server with PIN: ${serverPin ? serverPin : "None (Public)"}`);
+    console.log('Starting remote server');
 
     try {
         // 1. WebSocket Server (Comandi)
@@ -65,7 +161,7 @@ function startServer(pin = "") {
             
             // Assign a unique ID to this socket connection
             ws.clientId = randomUUID();
-            ws.clientIp = req.socket.remoteAddress?.replace('::ffff:', '') || 'Unknown';
+            ws.clientIp = normalizedIp(req.socket.remoteAddress) || 'Unknown';
             ws.isAuth = false;
 
             ws.on('message', (message) => {
@@ -74,10 +170,14 @@ function startServer(pin = "") {
                     
                     // --- HANDSHAKE LOGIC ---
                     if (parsed.type === 'HANDSHAKE') {
+                        if (ws.isAuth) return;
                         const clientPin = parsed.pin || "";
                         if (!serverPin || serverPin === clientPin) {
                             // AUTH SUCCESS
                             ws.isAuth = true;
+                            ws.padScriptSupport = parsed.padScript === true;
+                            ws.authenticatedDownloads = parsed.authenticatedDownloads === true;
+                            ws.downloadToken = randomUUID();
                             ws.deviceName = parsed.device || "Unknown Client";
                             
                             // DEFAULT STATE: LOCKED (Solo Chat) = TRUE
@@ -88,7 +188,7 @@ function startServer(pin = "") {
                                 id: ws.clientId,
                                 name: ws.deviceName,
                                 ip: ws.clientIp,
-                                locked: initialLockState // Persist in Server RAM
+                                locked: initialLockState, permissionMode: 'chat', permissionConfirmed: false, padScriptSupport: ws.padScriptSupport
                             });
 
                             console.log(`Client Authenticated: ${ws.deviceName} (${ws.clientId})`);
@@ -97,7 +197,7 @@ function startServer(pin = "") {
                             ws.send(JSON.stringify({ 
                                 type: 'HANDSHAKE_OK', 
                                 clientId: ws.clientId,
-                                locked: initialLockState 
+                                locked: initialLockState, permissionConfirmed: false, downloadToken: ws.downloadToken
                             }));
                             
                             // Notify Frontend of new list
@@ -113,7 +213,8 @@ function startServer(pin = "") {
                     }
 
                     // --- NORMAL COMMANDS (Only if Auth) ---
-                    if (ws.isAuth) {
+                    const info = connectedClients.get(ws);
+                    if (ws.isAuth && info?.permissionConfirmed && canSendRemoteCommand(info.permissionMode, parsed.type)) {
                         // Forward to React
                         if (mainWindow && !mainWindow.isDestroyed()) {
                             // Inject sender info if missing (for Chat)
@@ -132,6 +233,7 @@ function startServer(pin = "") {
                 if (ws.isAuth) {
                     console.log(`Client disconnected: ${ws.deviceName}`);
                     connectedClients.delete(ws);
+                    closeRevokedStreams();
                     broadcastClientList();
                 }
             });
@@ -140,29 +242,19 @@ function startServer(pin = "") {
         // 2. HTTP Server (Streaming Audio per Slave)
         httpServer = http.createServer((req, res) => {
             // URL atteso: /stream?path=C%3A%5CUsers%5C...
-            const url = new URL(req.url, `http://${req.headers.host}`);
-            
-            if (url.pathname === '/stream') {
-                const filePath = url.searchParams.get('path');
-                if (filePath && existsSync(filePath)) {
-                    // Semplice streaming audio
-                    const stat = fs.stat(filePath); // Sync stat per header veloce (qui usiamo modulo 'fs' non promises per createReadStream)
-                    
-                    res.writeHead(200, {
-                        'Content-Type': 'audio/mpeg', // Generic fallback, browser gestisce bene wav/mp3
-                        'Access-Control-Allow-Origin': '*' // Importante per CORS verso Android
-                    });
-                    
-                    const readStream = createReadStream(filePath);
-                    readStream.pipe(res);
-                } else {
-                    res.writeHead(404);
-                    res.end('File not found');
-                }
-            } else {
-                res.writeHead(200);
-                res.end('Regia Musiche Server Active');
+            let url;
+            try {
+                url = new URL(req.url, 'http://localhost');
+            } catch {
+                res.writeHead(400).end();
+                return;
             }
+            
+            if (url.pathname === '/stream' || url.pathname === '/pad-resource') {
+                void serveRemoteFile(req, res, url);
+                return;
+            }
+            res.writeHead(200).end('Regia Musiche Server Active');
         });
 
         httpServer.listen(HTTP_PORT);
@@ -178,6 +270,7 @@ function startServer(pin = "") {
 
 function stopServer() {
     if (wss) {
+        for (const ws of wss.clients) ws.terminate();
         wss.close();
         wss = null;
     }
@@ -186,6 +279,10 @@ function stopServer() {
         httpServer = null;
     }
     connectedClients.clear();
+    closeRevokedStreams();
+    remoteMediaPaths.clear();
+    remoteScript = undefined;
+    remotePlaylist = undefined;
     serverPin = "";
     
     // Notify empty list
@@ -200,6 +297,7 @@ function kickClient(clientId) {
         if (ws.clientId === clientId) {
             ws.close();
             connectedClients.delete(ws);
+            closeRevokedStreams();
             found = true;
             console.log(`Kicked client: ${clientId}`);
             break;
@@ -374,30 +472,51 @@ app.whenReady().then(() => {
   });
 
   // Broadcast to Clients (from React -> WS Clients)
-  ipcMain.handle('server:broadcast', async (event, data) => {
-      
-      // INTERCEPT PERMISSION CHANGES to update Server RAM State
-      if (data.type === 'SET_PERMISSION' && data.targetId) {
-          for (const [ws, info] of connectedClients.entries()) {
-              if (info.id === data.targetId) {
-                  // Update RAM
-                  const newInfo = { ...info, locked: data.locked, permissionMode: data.permissionMode || 'full' };
-                  connectedClients.set(ws, newInfo);
-                  break;
+  ipcMain.handle('server:broadcast', (event, data) => {
+      if (event.sender !== mainWindow?.webContents || !wss) return;
+      if (data.type === 'SET_PERMISSION') {
+          const mode = data.permissionMode;
+          if (!['full', 'chat', 'pad', 'pad-script', 'pad-both'].includes(mode)) return;
+          for (const [ws, info] of connectedClients) {
+              if (info.id !== data.targetId || ws.readyState !== 1 || (canReadPadScript(mode) && !ws.padScriptSupport)) continue;
+              connectedClients.set(ws, { ...info, locked: mode !== 'full', permissionMode: mode, permissionConfirmed: true });
+              closeRevokedStreams();
+              ws.send(JSON.stringify({ type: 'SET_PERMISSION', targetId: info.id, locked: mode !== 'full', permissionMode: mode, permissionConfirmed: true }));
+              sendPadScript(ws);
+              if (remotePlaylist && (mode === 'pad-script') !== (info.permissionMode === 'pad-script')) {
+                  ws.send(JSON.stringify(mode === 'pad-script' ? { type: 'SYNC_PLAYLIST', songs: [], sfx: [] } : remotePlaylist));
               }
+              break;
           }
-          // We don't need to broadcast list here because React usually updates local state optimistically, 
-          // but syncing it keeps it robust.
           broadcastClientList();
+          return;
+      }
+
+      if (data.type === 'SYNC_PLAYLIST') {
+          const { scriptPath, ...playlist } = data;
+          remotePlaylist = playlist;
+          remoteMediaPaths = new Set([playlist.masterPath, ...playlist.songs.map(item => item?.path),
+              ...playlist.sfx.map(item => item?.path)].filter(file => typeof file === 'string' && path.isAbsolute(file)));
+          const previousId = remoteScript?.id;
+          const offeredScript = typeof scriptPath === 'string' && path.isAbsolute(scriptPath) && /\.pdf$/i.test(scriptPath)
+              ? { file: scriptPath, name: path.basename(scriptPath),
+                  id: createHash('sha256').update(JSON.stringify([playlist.masterPath ?? null, scriptPath])).digest('hex') }
+              : undefined;
+          if (offeredScript?.id !== previousId) remoteScript = offeredScript;
+          closeRevokedStreams();
+          for (const [ws, info] of connectedClients) {
+              if (ws.readyState !== 1) continue;
+              const message = info.permissionMode === 'pad-script'
+                  ? { type: 'SYNC_PLAYLIST', songs: [], sfx: [] } : playlist;
+              ws.send(JSON.stringify(message));
+              if (remoteScript?.id !== previousId) sendPadScript(ws);
+          }
+          return;
       }
 
       const msg = JSON.stringify(data);
-      if (wss) {
-          wss.clients.forEach(client => {
-            if (client.readyState === 1 && client.isAuth) {
-                client.send(msg);
-            }
-          });
+      for (const [ws] of connectedClients) {
+          if (ws.readyState === 1) ws.send(msg);
       }
   });
 

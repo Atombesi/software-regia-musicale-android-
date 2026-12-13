@@ -1,0 +1,76 @@
+#pdf-root {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+}
+
+.android-pdf {
+    position: relative;
+    height: 100%;
+    background: #e2e8f0;
+}
+
+.android-pdf header {
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: thin;
+    background: #0f172a;
+    color: #f8fafc;
+}
+
+.android-pdf header button {
+    min-height: 44px;
+    min-width: 44px;
+}
+
+.android-pdf-scroll {
+    overflow: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-x pan-y;
+}
+
+.android-pdf-document {
+    position: relative;
+    width: max-content;
+    min-width: 100%;
+}
+
+.android-pdf-scroll .pdfViewer .page {
+    box-sizing: content-box;
+}
+
+body:has(.android-pdf) .pdf-page-grid {
+    z-index: 20;
+}
+
+
+.android-pdf-document .pdf-post-it-layer {
+    overflow: hidden;
+}
+
+body:has(.android-pdf) .pdf-page-grid {
+    width: min(313px, calc(100vw - 8px));
+    max-height: 48vh;
+    padding: 3px;
+}
+
+body:has(.android-pdf) .pdf-page-grid-list {
+    gap: 2px;
+    grid-template-columns: repeat(auto-fill, 36px);
+}
+
+body:has(.android-pdf) .pdf-page-grid .pdf-toolbar-button {
+    width: 36px;
+    height: 36px;
+    min-width: 0;
+    min-height: 0;
+}
+
+body:has(.android-pdf) aside[aria-label="Elenco post-it"] li > button {
+    min-height: 44px;
+}
+
+body:has(.android-remote-script) .pdf-page-grid,
+body:has(.android-remote-script) aside[aria-label="Elenco post-it"] {
+    z-index: 120;
+}

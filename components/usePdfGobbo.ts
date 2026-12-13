@@ -1,10 +1,11 @@
-﻿import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { advanceGobbo, defaultGobboSpeed, normalizeGobboSpeed, remapGobboPosition } from '../utils/pdfGobbo';
 
 type Mode = 'paused' | 'playing' | 'deviated';
 const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 
-export function usePdfGobbo(viewport: RefObject<HTMLDivElement>, pages: RefObject<HTMLDivElement>) {
+export function usePdfGobbo(viewport: RefObject<HTMLDivElement>, pages: RefObject<HTMLDivElement>, touchViewport = false,
+    onDetach?: () => void, restoreDetachedView?: () => void, clearDetachedView?: () => void) {
     const [mode, setMode] = useState<Mode>('paused');
     const [speed, setSpeed] = useState(defaultGobboSpeed);
     const rate = useRef(defaultGobboSpeed);
@@ -24,12 +25,15 @@ export function usePdfGobbo(viewport: RefObject<HTMLDivElement>, pages: RefObjec
         if (current.frame !== undefined) cancelAnimationFrame(current.frame);
         current.frame = undefined;
         current.lastTime = undefined;
+        if (touchViewport) clearDetachedView?.();
         setRunMode('paused');
-    }, [setRunMode]);
+    }, [clearDetachedView, setRunMode, touchViewport]);
 
     const deviate = useCallback(() => {
-        if (clock.current.mode === 'playing') setRunMode('deviated');
-    }, [setRunMode]);
+        if (clock.current.mode !== 'playing') return;
+        onDetach?.();
+        setRunMode('deviated');
+    }, [onDetach, setRunMode]);
 
     const geometryChanged = useCallback(() => { clock.current.geometryChanged = true; }, []);
 
@@ -58,12 +62,13 @@ export function usePdfGobbo(viewport: RefObject<HTMLDivElement>, pages: RefObjec
         const layout = pageLayout(element);
         const remap = (position: number) => Math.min(bottom, Math.max(0, remapGobboPosition(position, current.layout, layout)));
         current.theoretical = remap(current.theoretical);
-        const visible = remap(current.visible);
+        const visible = touchViewport ? element.scrollTop : remap(current.visible);
         current.layout = layout;
         current.bottom = bottom;
         current.geometryChanged = false;
         element.scrollTop = visible;
         current.visible = element.scrollTop;
+        if (touchViewport && current.mode === 'playing') current.theoretical = current.visible;
         return true;
     }
 
@@ -72,7 +77,8 @@ export function usePdfGobbo(viewport: RefObject<HTMLDivElement>, pages: RefObjec
         const element = viewport.current;
         if (!element || current.mode === 'paused') return;
         if (document.hidden) { pause(); return; }
-        const adjusted = reconcileLayout(element);
+        // Android detachment keeps the clock in the original viewport's CSS pixels.
+        const adjusted = !(touchViewport && current.mode === 'deviated') && reconcileLayout(element);
         const elapsed = current.lastTime === undefined || adjusted ? 0 : time - current.lastTime;
         current.lastTime = time;
         current.theoretical = advanceGobbo(current.theoretical, elapsed, rate.current, current.bottom);
@@ -101,11 +107,22 @@ export function usePdfGobbo(viewport: RefObject<HTMLDivElement>, pages: RefObjec
         const current = clock.current;
         const element = viewport.current;
         if (!element || current.mode !== 'deviated') return;
-        reconcileLayout(element);
+        if (touchViewport) {
+            restoreDetachedView?.();
+            current.bottom = bottomOf(element);
+            current.layout = pageLayout(element);
+            current.geometryChanged = false;
+            current.theoretical = Math.min(current.theoretical, current.bottom);
+        } else {
+            reconcileLayout(element);
+        }
         element.scrollTop = current.theoretical;
         current.visible = element.scrollTop;
         if (current.theoretical >= current.bottom) pause();
-        else setRunMode('playing');
+        else {
+            if (touchViewport) clearDetachedView?.();
+            setRunMode('playing');
+        }
         current.lastTime = undefined;
     }
 
@@ -113,11 +130,20 @@ export function usePdfGobbo(viewport: RefObject<HTMLDivElement>, pages: RefObjec
         const current = clock.current;
         const element = viewport.current;
         if (!element || current.mode !== 'deviated') return;
-        reconcileLayout(element);
+        if (touchViewport) {
+            current.bottom = bottomOf(element);
+            current.layout = pageLayout(element);
+            current.geometryChanged = false;
+        } else {
+            reconcileLayout(element);
+        }
         current.theoretical = current.visible = element.scrollTop;
         current.lastTime = undefined;
         if (current.theoretical >= current.bottom) pause();
-        else setRunMode('playing');
+        else {
+            if (touchViewport) clearDetachedView?.();
+            setRunMode('playing');
+        }
     }
 
     useEffect(() => {
@@ -134,6 +160,22 @@ export function usePdfGobbo(viewport: RefObject<HTMLDivElement>, pages: RefObjec
                 deviate();
             }
         };
+        let touchOrigin: number | undefined;
+        let multiTouch = false;
+        const onTouchStart = (event: TouchEvent) => {
+            if (event.touches.length > 1) multiTouch = true;
+            else touchOrigin = event.touches[0]?.clientY;
+        };
+        const onTouchMove = (event: TouchEvent) => {
+            if (!multiTouch && event.touches.length === 1 && touchOrigin !== undefined
+                && Math.abs(event.touches[0].clientY - touchOrigin) >= 5) deviate();
+        };
+        const onTouchEnd = (event: TouchEvent) => {
+            if (event.touches.length === 0 || event.type === 'touchcancel') {
+                touchOrigin = undefined;
+                multiTouch = false;
+            }
+        };
         const onWheel = (event: WheelEvent) => { if (!event.ctrlKey && event.deltaY) deviate(); };
         const onKey = (event: KeyboardEvent) => {
             if (event.defaultPrevented || !scrollKeys.has(event.key) || event.ctrlKey || event.altKey || event.metaKey) return;
@@ -143,6 +185,12 @@ export function usePdfGobbo(viewport: RefObject<HTMLDivElement>, pages: RefObjec
         const onVisibility = () => { if (document.hidden) pause(); };
         element.addEventListener('scroll', onScroll, { passive: true });
         element.addEventListener('wheel', onWheel, { passive: true });
+        if (touchViewport) {
+            element.addEventListener('touchstart', onTouchStart, { passive: true });
+            element.addEventListener('touchmove', onTouchMove, { passive: true });
+            element.addEventListener('touchend', onTouchEnd, { passive: true });
+            element.addEventListener('touchcancel', onTouchEnd, { passive: true });
+        }
         window.addEventListener('keydown', onKey);
         document.addEventListener('visibilitychange', onVisibility);
         const removeMinimize = window.pdfAnnotations?.onMinimize(pause);
@@ -150,12 +198,18 @@ export function usePdfGobbo(viewport: RefObject<HTMLDivElement>, pages: RefObjec
             resize.disconnect();
             element.removeEventListener('scroll', onScroll);
             element.removeEventListener('wheel', onWheel);
+            if (touchViewport) {
+                element.removeEventListener('touchstart', onTouchStart);
+                element.removeEventListener('touchmove', onTouchMove);
+                element.removeEventListener('touchend', onTouchEnd);
+                element.removeEventListener('touchcancel', onTouchEnd);
+            }
             window.removeEventListener('keydown', onKey);
             document.removeEventListener('visibilitychange', onVisibility);
             removeMinimize?.();
             if (clock.current.frame !== undefined) cancelAnimationFrame(clock.current.frame);
         };
-    }, [deviate, geometryChanged, pages, pause, viewport]);
+    }, [deviate, geometryChanged, pages, pause, touchViewport, viewport]);
 
     return { mode, speed, updateSpeed, play, pause, deviate, center, realign, geometryChanged };
 }

@@ -20,6 +20,10 @@ type PageView = { element: HTMLElement; size: PdfPageSize };
 type Placement = { left: number; top: number; scale: number; width: number; height: number };
 type Props = {
     ready: boolean;
+    readOnly?: boolean;
+    visible?: boolean;
+    listVisible?: boolean;
+    overlayRoot?: RefObject<HTMLDivElement>;
     viewport: RefObject<HTMLDivElement>;
     readPage: (page: number) => PageView | undefined;
     buttonClass: string;
@@ -44,7 +48,7 @@ type LinkDrag = { pointer: number; id: string; page: number; offset: PdfPostItPo
 const initialSize = { width: 144, height: 96 };
 const corners: PdfPostItCorner[] = ['nw', 'ne', 'sw', 'se'];
 
-const PdfPostIts = forwardRef<PdfPostItControls, Props>(function PdfPostIts({ ready, viewport, readPage, buttonClass, onChanged, preparePage, onNavigate, onEditingChange }, ref) {
+const PdfPostIts = forwardRef<PdfPostItControls, Props>(function PdfPostIts({ ready, readOnly = false, visible = true, listVisible = true, overlayRoot, viewport, readPage, buttonClass, onChanged, preparePage, onNavigate, onEditingChange }, ref) {
     const [showList, setShowList] = useState(false);
     const [revealed, setRevealed] = useState<string>();
     const revealTimer = useRef<number>();
@@ -60,6 +64,7 @@ const PdfPostIts = forwardRef<PdfPostItControls, Props>(function PdfPostIts({ re
     const highlights = usePdfHighlights(viewport, readPage, onChanged);
     const [backgroundPalette, setBackgroundPalette] = useState(defaultPdfPalettes.background);
     const [inkPalette, setInkPalette] = useState(defaultPdfPalettes.ink);
+    const overlay = overlayRoot?.current ?? viewport.current;
     const selectedNote = notes.find(note => note.id === selected);
     const linkPage = editing && linking && selectedNote ? layout[selectedNote.page] : undefined;
     const target = draggedTarget ?? selectedNote?.linkTarget;
@@ -328,18 +333,18 @@ const PdfPostIts = forwardRef<PdfPostItControls, Props>(function PdfPostIts({ re
 
     return (
         <>
-            <div className="pdf-toolbar-group" role="group" aria-label="Elenco post-it e modalità Editing">
-                <button type="button" className="pdf-toolbar-button" disabled={!ready}
+            <div className="pdf-toolbar-group" role="group" aria-label={readOnly ? "Elenco post-it" : "Elenco post-it e modalità Editing"}>
+                <button type="button" className="pdf-toolbar-button" disabled={!ready || (readOnly && notes.length === 0)}
                     aria-label="Elenco post-it" title="Elenco post-it" aria-expanded={showList}
                     onClick={() => setShowList(!showList)}><List className="text-emerald-400" aria-hidden="true" /></button>
-                <button type="button" className="pdf-toolbar-button pdf-toolbar-editing" aria-pressed={editing} disabled={!ready}
+                {!readOnly && <button type="button" className="pdf-toolbar-button pdf-toolbar-editing" aria-pressed={editing} disabled={!ready}
                     aria-label="Editing" title={editing ? 'Disattiva Editing' : 'Attiva Editing'}
                     onClick={() => { cancelLinkDrag(); highlights.stop(); onEditingChange(!editing); setEditing(!editing); setSelected(undefined); setLinking(false); }}>
                     <Pencil aria-hidden="true" />
-                </button>
+                </button>}
             </div>
             {/* Reserve the row width so entering Editing never shifts the active viewport. */}
-            <div className={editing ? 'pdf-toolbar-group' : 'pdf-toolbar-group invisible'}
+            {!readOnly && <div className={editing ? 'pdf-toolbar-group' : 'pdf-toolbar-group invisible'}
                 role="group" aria-label="Gestione post-it" aria-hidden={!editing}>
                 <button type="button" className="pdf-toolbar-button" aria-label="Nuovo post-it" title="Nuovo post-it"
                     disabled={!editing} onClick={newPostIt}><StickyNote aria-hidden="true" /></button>
@@ -361,12 +366,12 @@ const PdfPostIts = forwardRef<PdfPostItControls, Props>(function PdfPostIts({ re
                             onChanged();
                         }
                     }}><Trash2 aria-hidden="true" /></button>
-            </div>
+            </div>}
             {editing && <div className="pdf-toolbar-group" role="group" aria-label="Evidenziatore">
                 {highlights.controls(() => { setSelected(undefined); setLinking(false); })}
             </div>}
-            {showList && <PdfPostItList notes={notes} onReveal={note => { void reveal(note).catch(console.error); }} onClose={() => setShowList(false)} />}
-            {viewport.current && (notes.length > 0 || highlights.strokes.length > 0 || highlights.draft) && createPortal(
+            {listVisible && showList && <PdfPostItList notes={notes} onReveal={note => { void reveal(note).catch(console.error); }} onClose={() => setShowList(false)} />}
+            {visible && overlay && (notes.length > 0 || highlights.strokes.length > 0 || highlights.draft) && createPortal(
                 <div className="pdf-post-it-layer">
                     <PdfHighlightLayer strokes={highlights.strokes} draft={highlights.draft} layout={layout}
                         canSelect={editing && !highlights.active && !linking} canErase={editing && !linking}
@@ -432,7 +437,7 @@ const PdfPostIts = forwardRef<PdfPostItControls, Props>(function PdfPostIts({ re
                         style={{ left: linkPage.left, top: linkPage.top, width: linkPage.width, height: linkPage.height }}
                         onClick={placeLink} />}
                 </div>,
-                viewport.current,
+                overlay,
             )}
             {editing && properties && <PdfPostItEditor key={properties.id} note={properties} buttonClass={buttonClass}
                 backgroundPalette={backgroundPalette} inkPalette={inkPalette}

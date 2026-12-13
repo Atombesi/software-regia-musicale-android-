@@ -1,16 +1,21 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Song, SfxItem } from '../types';
+import type { RemotePermission } from '../electron/remotePadPermissions.mjs';
 import { isAndroidPlatform } from '../utils/platformUtils';
 
 export type SyncRole = 'master' | 'slave' | 'none';
 export type SyncStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export type RemoteScriptOffer = { id: string; name: string };
 
 export interface ConnectedClient {
     id: string;
     name: string;
     ip: string;
     locked?: boolean; // Legacy
-    permissionMode?: 'full' | 'chat' | 'pad'; // NEW Local state tracking for Master UI
+    permissionMode?: RemotePermission;
+    padScriptSupport?: boolean;
+    permissionConfirmed?: boolean;
 }
 
 export interface RemoteSyncHook {
@@ -25,7 +30,10 @@ export interface RemoteSyncHook {
     // SLAVE STATE
     myClientId: string | null;
     isReadOnly: boolean;
-    clientPermissionMode: 'full' | 'chat' | 'pad';
+    clientPermissionMode: RemotePermission;
+    downloadToken: string | null;
+    permissionConfirmed: boolean;
+    remoteScript: RemoteScriptOffer | null;
 
     startServer: (pin?: string) => Promise<void>;
     stopServer: () => Promise<void>;
@@ -33,12 +41,12 @@ export interface RemoteSyncHook {
     disconnectFromMaster: () => void;
     
     kickClient: (clientId: string) => Promise<void>; // NEW
-    setClientPermission: (clientId: string, mode: 'full' | 'chat' | 'pad') => void; // UPDATED
+    setClientPermission: (clientId: string, mode: RemotePermission) => Promise<void>;
 
     sendMasterCommand: (cmd: any) => void;
     broadcastCommand: (cmd: any) => void; // NEW
     broadcastState: (state: any) => void;
-    sendPlaylist: (songs: Song[], sfx: SfxItem[], masterPath?: string) => void; 
+    sendPlaylist: (songs: Song[], sfx: SfxItem[], masterPath?: string, scriptPath?: string) => void;
     sendChatCommand: (type: 'CALL_REQ' | 'CALL_ACC' | 'CALL_END' | 'CHAT_MSG', payload?: any) => void;
 }
 
@@ -62,7 +70,11 @@ export const useRemoteSync = (
     // FIX: Default to FALSE (Full Permissions) so Standalone mode works.
     // It only becomes TRUE when connecting as a Slave.
     const [isReadOnly, setIsReadOnly] = useState(false);
-    const [clientPermissionMode, setClientPermissionMode] = useState<'full'|'chat'|'pad'>('full');
+    const [clientPermissionMode, setClientPermissionMode] = useState<RemotePermission>('full');
+
+    const [permissionConfirmed, setPermissionConfirmed] = useState(false);
+    const [downloadToken, setDownloadToken] = useState<string | null>(null);
+    const [remoteScript, setRemoteScript] = useState<RemoteScriptOffer | null>(null);
 
     const wsRef = useRef<WebSocket | null>(null);
     const connectionTimeoutRef = useRef<any>(null);
@@ -146,19 +158,10 @@ export const useRemoteSync = (
         }
     }, [role]);
 
-    const setClientPermission = useCallback((clientId: string, mode: 'full' | 'chat' | 'pad') => {
+    const setClientPermission = useCallback(async (clientId: string, mode: RemotePermission) => {
         if (role === 'master' && window.electronAPI?.server) {
-            // 1. Broadcast command to all (client checks ID)
-            // Server also intercepts this to update its RAM state
-            window.electronAPI.server.send({ 
-                type: 'SET_PERMISSION', 
-                targetId: clientId, 
-                locked: mode !== 'full', // Legacy support
-                permissionMode: mode
-            });
-
-            // 2. Update local state immediately for UI responsiveness
-            setClients(prev => prev.map(c => c.id === clientId ? { ...c, locked: mode !== 'full', permissionMode: mode } : c));
+            await window.electronAPI.server.send({ type: 'SET_PERMISSION', targetId: clientId,
+                locked: mode !== 'full', permissionMode: mode });
         }
     }, [role]);
 
@@ -178,9 +181,9 @@ export const useRemoteSync = (
         }
     }, [role]);
 
-    const sendPlaylist = useCallback((songs: Song[], sfx: SfxItem[], masterPath?: string) => {
+    const sendPlaylist = useCallback((songs: Song[], sfx: SfxItem[], masterPath?: string, scriptPath?: string) => {
         if (role === 'master' && window.electronAPI?.server) {
-            window.electronAPI.server.send({ type: 'SYNC_PLAYLIST', songs, sfx, masterPath });
+            window.electronAPI.server.send({ type: 'SYNC_PLAYLIST', songs, sfx, masterPath, scriptPath });
         }
     }, [role]);
 
@@ -221,6 +224,7 @@ export const useRemoteSync = (
             console.log("[Slave] Attempting connection to:", wsUrl);
 
             const ws = new WebSocket(wsUrl);
+            let authenticatedId: string | null = null;
             
             if (connectionTimeoutRef.current) clearTimeout(connectionTimeoutRef.current);
             connectionTimeoutRef.current = setTimeout(() => {
@@ -240,7 +244,9 @@ export const useRemoteSync = (
                 ws.send(JSON.stringify({ 
                     type: 'HANDSHAKE', 
                     device: deviceName || 'Tablet Remoto',
-                    pin: pin || "" 
+                    pin: pin || "",
+                    padScript: isAndroidPlatform(),
+                    authenticatedDownloads: true
                 }));
 
                 // Wait for Handshake response logic inside onmessage...
@@ -256,7 +262,11 @@ export const useRemoteSync = (
                         setRole('slave');
                         setStatus('connected');
                         setConnectedIP(cleanIp);
-                        setMyClientId(data.clientId || null);
+                        authenticatedId = data.clientId || null;
+                        setMyClientId(authenticatedId);
+                        setPermissionConfirmed(data.permissionConfirmed !== false);
+                        setRemoteScript(null);
+                        setDownloadToken(typeof data.downloadToken === 'string' ? data.downloadToken : null);
                         
                         // APPLY INITIAL PERMISSION FROM SERVER
                         // Server defaults to True (Locked) for new clients, but sends it explicitly.
@@ -289,8 +299,9 @@ export const useRemoteSync = (
                     // --- PERMISSION COMMAND ---
                     if (data.type === 'SET_PERMISSION') {
                         // Ensure we target this client
-                        if (data.targetId === myClientId || !myClientId) { // fallback if myClientId not set yet
+                        if (authenticatedId && data.targetId === authenticatedId) { // fallback if myClientId not set yet
                              // Update local state based on command
+                             setPermissionConfirmed(data.permissionConfirmed !== false);
                              setIsReadOnly(data.locked);
                              setClientPermissionMode(data.permissionMode || (data.locked ? 'chat' : 'full'));
                              console.log(`[Slave] Permission Updated: ReadOnly = ${data.locked}, Mode = ${data.permissionMode}`);
@@ -298,7 +309,11 @@ export const useRemoteSync = (
                     }
 
                     // --- NORMAL MESSAGES ---
-                    if (data.type === 'SYNC_PLAYLIST') {
+                    if (data.type === 'SYNC_PAD_SCRIPT') {
+                        const script = data.script;
+                        setRemoteScript(script && typeof script.id === 'string' && /^[a-f0-9]{64}$/.test(script.id)
+                            && typeof script.name === 'string' ? { id: script.id, name: script.name } : null);
+                    } else if (data.type === 'SYNC_PLAYLIST') {
                         if (onPlaylistReceivedRef.current) {
                             onPlaylistReceivedRef.current(data.songs, data.sfx, data.masterPath);
                         }
@@ -319,12 +334,14 @@ export const useRemoteSync = (
             };
 
             ws.onerror = (e) => {
+                if (wsRef.current !== ws) return;
                 if (connectionTimeoutRef.current) clearTimeout(connectionTimeoutRef.current);
                 console.error("[Slave] WebSocket Error:", e);
                 setStatus('error');
             };
 
             ws.onclose = (e) => {
+                if (wsRef.current !== ws) return;
                 if (connectionTimeoutRef.current) clearTimeout(connectionTimeoutRef.current);
                 if (heartbeatIntervalRef.current) clearInterval(heartbeatIntervalRef.current);
                 console.log(`[Slave] Disconnected (Code: ${e.code})`);
@@ -332,6 +349,9 @@ export const useRemoteSync = (
                 setRole('none');
                 setConnectedIP(null);
                 setMyClientId(null);
+                setPermissionConfirmed(false);
+                setDownloadToken(null);
+                setRemoteScript(null);
                 // FIX: Revert to Full Control when disconnected (Standalone Mode)
                 setIsReadOnly(false);
             };
@@ -344,7 +364,7 @@ export const useRemoteSync = (
             setStatus('error');
             setIsReadOnly(false); // Revert on error
         }
-    }, [status, myClientId]); // dependency on myClientId ensures listener has correct ID
+    }, [status]);
 
     const disconnectFromMaster = useCallback(() => {
         if (wsRef.current) {
@@ -356,6 +376,9 @@ export const useRemoteSync = (
         setStatus('disconnected');
         setConnectedIP(null);
         setMyClientId(null);
+                setPermissionConfirmed(false);
+                setDownloadToken(null);
+                setRemoteScript(null);
         // FIX: Revert to Full Control (Standalone Mode)
         setIsReadOnly(false);
     }, []);
@@ -390,6 +413,9 @@ export const useRemoteSync = (
         myClientId,
         isReadOnly,
         clientPermissionMode,
+        downloadToken,
+        permissionConfirmed,
+        remoteScript,
 
         startServer,
         stopServer,

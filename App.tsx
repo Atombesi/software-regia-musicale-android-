@@ -1,5 +1,5 @@
 
-import React, { useState, useCallback, useRef, useEffect, useLayoutEffect } from 'react';
+import React, { useState, useCallback, useRef, useEffect, useLayoutEffect, lazy, Suspense } from 'react';
 import { Song, SfxItem, AppMode, Language } from './types';
 import FileLoader from './components/FileLoader';
 import PlaylistView from './components/PlaylistView';
@@ -25,6 +25,8 @@ import {
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { usePlaylistManager } from './hooks/usePlaylistManager';
 import { useShowLogger } from './hooks/useShowLogger'; 
+import { canReadPadScript, isRemotePad } from './electron/remotePadPermissions.mjs';
+import { downloadRemotePdf, type LocalRemotePdf } from './utils/remotePdfDownload';
 import { useRemoteSync } from './hooks/useRemoteSync'; 
 import { writeTextFile, readTextFile, addPlaylistToHistory, saveDownloadedAssetUniversal } from './utils/filesystemUtils'; 
 import { sfxFileIsMissing, sfxIsPlayable, trackIsPlayable } from './utils/mediaAvailability';
@@ -52,8 +54,16 @@ import { SfxPad } from './components/SfxPad';
 import ChatModal from './components/modals/ChatModal'; 
 import RenameModal from './components/modals/RenameModal';
 import ScriptPanel from './components/ScriptPanel'; 
-import { ExternalLink, FileText } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import { APP_VERSION } from './version';
+
+const AndroidPdfPanel = import.meta.env.MODE === 'windows' ? null : lazy(() => import('./components/AndroidPdfPanel'));
+
+function remoteScriptPath(script: AtzScript | null | undefined) {
+    const resolution = resolvedAtzFile(script);
+    if (resolution?.status === 'found') return resolution.physicalPath;
+    return !resolution && script?.file.kind === 'absolute' ? script.file.path : undefined;
+}
 
 const App: React.FC = () => {
   // LANGUAGE STATE
@@ -363,6 +373,7 @@ const App: React.FC = () => {
   const [rawEditorOpen, setRawEditorOpen] = useState(false);
   const [logViewerOpen, setLogViewerOpen] = useState(false); 
   const [networkModalOpen, setNetworkModalOpen] = useState(false);
+  const padDownloadGate = useRef<{ key: string | null; waiting: boolean }>({ key: null, waiting: false });
   
   // NEW: Rename Modal State
   const [renameModal, setRenameModal] = useState<{isOpen: boolean, index: number, name: string, type?: 'song'|'sfx'}>({isOpen: false, index: -1, name: '', type: 'song'});
@@ -807,6 +818,10 @@ const App: React.FC = () => {
           setEditingSfxIndex(null);
           performPause('remote');
       } else if (cmd.type === 'EXECUTE_SHOW') {
+          if (padDownloadGate.current.waiting) {
+              setNetworkModalOpen(true);
+              return;
+          }
           setNetworkModalOpen(false);
           setAppMode('presentation');
           setEditingSfxIndex(null);
@@ -1011,6 +1026,50 @@ const App: React.FC = () => {
       handleRemoteChat
   );
   
+  const [padView, setPadView] = useState<'sfx' | 'script'>('sfx');
+  const [offlineScriptOpen, setOfflineScriptOpen] = useState(false);
+  const [padDocument, setPadDocument] = useState<{ key: string; document: LocalRemotePdf }>();
+  const [completedPadDownloadKey, setCompletedPadDownloadKey] = useState<string>();
+  const pdfDownload = useRef<AbortController>();
+  const padPermission = isAndroid && remoteSync.role === 'slave' && isRemotePad(remoteSync.clientPermissionMode);
+  const canUsePadScript = padPermission && canReadPadScript(remoteSync.clientPermissionMode);
+  const bothPadFunctions = canUsePadScript && remoteSync.clientPermissionMode === 'pad-both';
+  const scriptOffer = canUsePadScript ? remoteSync.remoteScript : null;
+  const padKey = padPermission && remoteSync.myClientId
+      ? JSON.stringify([remoteSync.myClientId, remoteSync.clientPermissionMode, scriptOffer?.id]) : null;
+  const padDownloadRequired = padPermission && (padKey === null || completedPadDownloadKey !== padKey);
+  const padDownloadPending = padDownloadRequired || (padPermission && isDownloading);
+  const showConnectedScript = canUsePadScript && !padDownloadRequired && (!bothPadFunctions || padView === 'script');
+  const canReadOfflineScript = isAndroid && remoteSync.role === 'none' && remoteSync.status === 'disconnected'
+      && !!padDocument && padDocument.key === completedPadDownloadKey;
+  const showPadScript = showConnectedScript || (canReadOfflineScript && offlineScriptOpen);
+  const activePadDocument = (padKey === padDocument?.key || canReadOfflineScript) ? padDocument?.document : undefined;
+
+  useLayoutEffect(() => {
+      padDownloadGate.current = { key: padKey, waiting: padDownloadPending };
+  }, [padKey, padDownloadPending]);
+
+  useLayoutEffect(() => {
+      pdfDownload.current?.abort();
+      if (remoteSync.role !== 'slave') return;
+      setPadDocument(previous => previous?.key === padKey ? previous : undefined);
+      if (!canUsePadScript) {
+          setPadView('sfx');
+          setOfflineScriptOpen(false);
+      }
+      if (padKey) {
+          setDownloadStatusText('');
+          setErrorDetails([]);
+          setShowErrorDialog(false);
+          setDownloadProgress(0);
+      }
+  }, [remoteSync.role, canUsePadScript, padKey]);
+
+  useEffect(() => {
+      if (remoteSync.role === 'slave') setOfflineScriptOpen(showConnectedScript);
+  }, [showConnectedScript, remoteSync.role]);
+
+
   // --- ADDED: FORCE CLOSE CHAT IF DISCONNECTED ---
   useEffect(() => {
       if (remoteSync.status !== 'connected') {
@@ -1067,26 +1126,43 @@ const App: React.FC = () => {
   }, [remoteSync.connectedIP, remoteSync.role]);
 
   useEffect(() => {
-      if (remoteSync.role === 'master' && remoteSync.clientCount > 0 && playlistState.songs.length > 0) {
-          remoteSync.sendPlaylist(remoteMedia(playlistState.songs), remoteMedia(playlistState.sfxItems), playlistState.sourceFilePath || undefined);
+      if (remoteSync.role === 'master' && remoteSync.clientCount > 0) {
+          remoteSync.sendPlaylist(remoteMedia(playlistState.songs), remoteMedia(playlistState.sfxItems), playlistState.sourceFilePath || undefined, remoteScriptPath(playlistState.script));
       }
-  }, [remoteSync.clientCount, remoteSync.role, playlistState.songs, playlistState.sfxItems, playlistState.sourceFilePath]);
+  }, [remoteSync.clientCount, remoteSync.role, playlistState.songs, playlistState.sfxItems, playlistState.sourceFilePath, playlistState.script]);
 
   // --- DOWNLOAD MANAGER (MOVED FROM NETWORK MODAL) ---
   const handleDownloadMedia = async () => {
-        if (!remoteSync.connectedIP || isDownloading) return;
+        if (!remoteSync.connectedIP || isDownloading || !remoteSync.permissionConfirmed) return;
         setIsDownloading(true);
         setDownloadProgress(0);
+        setDownloadStatusText(t.download_progress);
         setErrorDetails([]); 
         setShowErrorDialog(false);
         setNetworkModalOpen(true); // Ensure modal is open to show progress
         
         const allItems = [...playlistState.songs.filter(song => song.type !== 'separator'), ...playlistState.sfxItems.filter(s => s && (s.path || s.url))];
-        const collisions = getRemoteAssetCollisions(allItems);
-        const total = allItems.length + (remoteMasterPath ? 1 : 0);
+        const scriptOnly = canUsePadScript && !bothPadFunctions;
+        const mediaItems = scriptOnly ? [] : allItems;
+        const playlistPath = scriptOnly ? undefined : remoteMasterPath;
+        const pdfOffer = scriptOffer && remoteSync.downloadToken ? scriptOffer : null;
+        const headers = remoteSync.downloadToken ? { Authorization: 'Bearer ' + remoteSync.downloadToken } : undefined;
+        const collisions = getRemoteAssetCollisions(mediaItems);
+        const total = mediaItems.length + (playlistPath ? 1 : 0) + (pdfOffer ? 2 : 0);
         
-        if (total === 0) {
-            setDownloadStatusText("Nessun file da scaricare.");
+        const finishInitialPadDownload = () => {
+            if (!padKey || !padDownloadRequired) return false;
+            setCompletedPadDownloadKey(padKey);
+            setPadView(scriptOnly ? 'script' : 'sfx');
+            setNetworkModalOpen(false);
+            return true;
+        };
+
+        if ((scriptOnly && !pdfOffer) || total === 0) {
+            const message = scriptOnly ? 'Il master non ha associato un copione da scaricare.' : 'Nessun file da scaricare.';
+            setDownloadStatusText(message);
+            if (scriptOnly) setErrorDetails([message]);
+            finishInitialPadDownload();
             setIsDownloading(false);
             return;
         }
@@ -1116,7 +1192,7 @@ const App: React.FC = () => {
                         try {
                             if (collisions.has(fileName.toLowerCase())) throw new Error('Nome file remoto ambiguo');
                             masterUrl = `http://${remoteSync.connectedIP}:8081/stream?path=${encodeURIComponent(item.path || "")}`;
-                            const response = await fetch(masterUrl);
+                            const response = await fetch(masterUrl, { headers });
                             if (!response.ok) throw new Error(`HTTP ${response.status}`);
                             const blob = await response.blob();
                             
@@ -1156,7 +1232,7 @@ const App: React.FC = () => {
                         try {
                             const playlistName = extractFileName(remoteMasterPath);
                             const masterUrl = `http://${remoteSync.connectedIP}:8081/stream?path=${encodeURIComponent(remoteMasterPath)}`;
-                            const response = await fetch(masterUrl);
+                            const response = await fetch(masterUrl, { headers });
                             if (response.ok) {
                                 const text = await response.text();
                                 await electron.writeFile(`${targetDir}/${playlistName}`, text);
@@ -1188,14 +1264,37 @@ const App: React.FC = () => {
 
         // --- ANDROID LOGIC ---
         const session = remoteDownloadSession.current;
-        const isCurrent = () => remoteDownloadSession.current === session;
+        const isCurrent = () => remoteDownloadSession.current === session && padDownloadGate.current.key === padKey;
+        const scriptAbort = pdfOffer ? new AbortController() : undefined;
+        pdfDownload.current = scriptAbort;
+        if (pdfOffer && scriptAbort && padKey && remoteSync.downloadToken) {
+            const report = () => setDownloadProgress(Math.round((++completed / total) * 100));
+            const initialCompleted = completed;
+            try {
+                const result = await downloadRemotePdf(remoteSync.connectedIP, remoteSync.downloadToken, pdfOffer,
+                    scriptAbort.signal, label => setDownloadStatusText(t.download_progress + ' ' + label), report);
+                if (isCurrent() && !scriptAbort.signal.aborted) {
+                    setPadDocument({ key: padKey, document: result.document });
+                    if (result.annotationsError) errors.push(pdfOffer.name + '.annotazioni.json: ' + result.annotationsError);
+                }
+            } catch (error) {
+                if (isCurrent() && !scriptAbort.signal.aborted) {
+                    errors.push(pdfOffer.name + ': ' + (error instanceof Error ? error.message : String(error)));
+                }
+            } finally {
+                while (completed < initialCompleted + 2 && isCurrent()) report();
+                if (pdfDownload.current === scriptAbort) pdfDownload.current = undefined;
+            }
+        }
+
+        if (!isCurrent()) { setIsDownloading(false); return; }
         const adapter = getAtzLoadAdapter(true);
-        if (remoteMasterPath) {
-            const playlistName = extractFileName(remoteMasterPath);
+        if (playlistPath) {
+            const playlistName = extractFileName(playlistPath);
             setDownloadStatusText(`Scaricamento Playlist: ${playlistName}`);
             try {
-                const masterUrl = `http://${remoteSync.connectedIP}:8081/stream?path=${encodeURIComponent(remoteMasterPath)}`;
-                const response = await fetch(masterUrl);
+                const masterUrl = `http://${remoteSync.connectedIP}:8081/stream?path=${encodeURIComponent(playlistPath)}`;
+                const response = await fetch(masterUrl, { headers });
                 if (!response.ok) throw new Error("Server response " + response.status);
                 const textContent = await response.text();
                 if(isAndroidPlatform()) {
@@ -1203,13 +1302,14 @@ const App: React.FC = () => {
                 } 
             } catch (e: any) {
                 console.error(`Error downloading playlist ${playlistName}`, e);
-                errors.push(`PLAYLIST: ${playlistName}\nPATH: ${remoteMasterPath}\nERR: ${e.message}`);
+                errors.push(`PLAYLIST: ${playlistName}\nPATH: ${playlistPath}\nERR: ${e.message}`);
             }
             completed++;
             setDownloadProgress(Math.round((completed / total) * 100));
         }
 
-        const result = await downloadRemoteAssets(allItems, {
+        if (padKey && mediaItems.some(item => !item.originalFileName)) errors.push('Una risorsa non ha un nome file.');
+        const result = await downloadRemoteAssets(mediaItems, {
             masterPath: remoteMasterPath,
             owners: remoteCacheOwners.current,
             collisions,
@@ -1224,7 +1324,7 @@ const App: React.FC = () => {
             },
             download: async (item, fileName) => {
                 const masterUrl = `http://${remoteSync.connectedIP}:8081/stream?path=${encodeURIComponent(item.path || '')}`;
-                const response = await fetch(masterUrl);
+                const response = await fetch(masterUrl, { headers });
                 if (!response.ok) throw new Error('Server response ' + response.status);
                 const blob = await response.blob();
                 if (blob.size === 0) throw new Error('File scaricato vuoto');
@@ -1263,10 +1363,11 @@ const App: React.FC = () => {
 
         setIsDownloading(false);
         if (!isCurrent()) return;
+        const openedPad = finishInitialPadDownload();
         if (errors.length > 0) {
              setDownloadStatusText(`${t.download_error}: ${errors.length} files failed.`);
              setErrorDetails(errors);
-             setShowErrorDialog(true);
+             if (!openedPad) setShowErrorDialog(true);
         } else {
              setDownloadStatusText(t.download_complete);
         }
@@ -1339,8 +1440,8 @@ const App: React.FC = () => {
 
   // --- READ ONLY CHECK ---
   const isControlsDisabled = remoteSync.role === 'slave' && remoteSync.clientPermissionMode !== 'full';
-  const isPadForced = remoteSync.role === 'slave' && remoteSync.clientPermissionMode === 'pad';
-  const shouldShowPad = isSfxPadMode || isPadForced;
+  const isPadForced = remoteSync.role === 'slave' && (remoteSync.clientPermissionMode === 'pad' || remoteSync.clientPermissionMode === 'pad-both');
+  const shouldShowPad = !padDownloadRequired && (isSfxPadMode || isPadForced) && (!canUsePadScript || bothPadFunctions);
 
   // --- RELOAD / REMAP ASSETS HANDLER ---
   // UPDATED: Now accepts optional remapped lists for Windows Client Logic
@@ -1429,7 +1530,7 @@ const App: React.FC = () => {
   };
 
   const requestSfxVolumeChange = (vol: number) => {
-      if (remoteSync.role === 'slave' && remoteSync.clientPermissionMode === 'chat') return; // BLOCKED FOR CHAT ONLY
+      if (remoteSync.role === 'slave' && (remoteSync.clientPermissionMode === 'chat' || remoteSync.clientPermissionMode === 'pad-script')) return;
       if (remoteSync.role === 'slave') {
           handleSfxMasterVolumeChange(vol);
           remoteSync.sendMasterCommand({ type: 'SET_SFX_VOLUME', value: vol });
@@ -1439,7 +1540,7 @@ const App: React.FC = () => {
   };
 
   const requestSfxPlay = (index: number, forcePlay: boolean = false) => {
-      if (remoteSync.role === 'slave' && remoteSync.clientPermissionMode === 'chat') return; // BLOCKED FOR CHAT ONLY
+      if (remoteSync.role === 'slave' && (remoteSync.clientPermissionMode === 'chat' || remoteSync.clientPermissionMode === 'pad-script')) return;
       const item = playlistState.sfxItems[index];
 
       // If we are in editing mode and NO pad is shown, handle editing UI
@@ -1612,7 +1713,7 @@ const App: React.FC = () => {
     playlistActions.loadPlaylist(newSongs, newSfx, fileName, path, directory, fromDisk, script);
     const revision = playlistActions.getLoadRevision();
     if (remoteSync.role === 'master' && remoteSync.clientCount > 0) {
-        remoteSync.sendPlaylist(remoteMedia(newSongs), remoteMedia(newSfx), path || undefined);
+        remoteSync.sendPlaylist(remoteMedia(newSongs), remoteMedia(newSfx), path || undefined, remoteScriptPath(script));
     }
     checkLogFileExistence();
 
@@ -2098,6 +2199,28 @@ const App: React.FC = () => {
   const isPinnedDesktop = chatPinned && !isAndroid;
   const isNotesPinnedDesktop = (notesPinned || !!(loadedScriptHtml && loadedScriptHtml.trim())) && !isAndroid;
 
+  const scriptOverlay = isAndroid && AndroidPdfPanel && ((canUsePadScript && !padDownloadRequired) || canReadOfflineScript) && (
+      <>
+          {(showPadScript || activePadDocument) && (
+              <div className="fixed inset-0 z-[110] bg-slate-950" style={{ visibility: showPadScript ? 'visible' : 'hidden' }}
+                  aria-hidden={!showPadScript}>
+                  <Suspense fallback={<p className="p-3 text-white">Apertura copione…</p>}>
+                      <AndroidPdfPanel remoteDocument={activePadDocument ?? null} active={showPadScript}
+                          onSwitchToSfx={bothPadFunctions ? () => setPadView('sfx') : undefined}
+                          onCloseOffline={canReadOfflineScript ? () => setOfflineScriptOpen(false) : undefined} />
+                  </Suspense>
+              </div>
+          )}
+          {canReadOfflineScript && !showPadScript && (
+              <button type="button" className="fixed right-2 top-1 z-[111] rounded border border-slate-600 bg-slate-900 p-1.5 text-xs font-bold text-white"
+                  onClick={() => setOfflineScriptOpen(true)}>COPIONE</button>
+          )}
+      </>
+  );
+
+  const masterAwaitingAuthorization = windowsPdfScript && remoteSync.role === 'master'
+      && remoteSync.status === 'connected' && remoteSync.clients.some(client => client.permissionConfirmed === false);
+
   if (!playlistState.isPlaylistLoaded) {
       return (
           <div className="h-screen w-screen bg-slate-950 flex justify-center overflow-hidden relative">
@@ -2124,9 +2247,10 @@ const App: React.FC = () => {
             </div>
             
             <InfoModal isOpen={infoModalOpen} onClose={() => setInfoModalOpen(false)} t={t} appVersion={APP_VERSION} />
+            {scriptOverlay}
             <NetworkModal 
-                isOpen={networkModalOpen} 
-                onClose={() => setNetworkModalOpen(false)} 
+                isOpen={networkModalOpen || padDownloadRequired}
+                onClose={() => { if (!padDownloadPending) setNetworkModalOpen(false); }}
                 sync={remoteSync} 
                 t={t} 
                 clientPin={clientPin}
@@ -2134,20 +2258,14 @@ const App: React.FC = () => {
                 serverPin={serverPin}
                 clientName={clientName}
                 // PASS DOWNLOAD STATE & HANDLERS
-                isDownloading={isDownloading}
+                isDownloading={isDownloading} padDownloadRequired={padDownloadRequired}
                 downloadProgress={downloadProgress}
                 downloadStatusText={downloadStatusText}
                 errorDetails={errorDetails}
                 showErrorDialog={showErrorDialog}
                 onDownloadRequest={handleDownloadMedia}
+                onShowErrorDialog={() => setShowErrorDialog(true)}
                 onCloseErrorDialog={() => setShowErrorDialog(false)}
-                onExecuteShowRequest={() => confirmSfxNavigation(() => {
-                    remoteSync.broadcastCommand({ type: 'EXECUTE_SHOW' });
-                    setAppMode('presentation');
-                    setNetworkModalOpen(false);
-                    setEditingSfxIndex(null);
-                    setPlaybackSource('html5');
-                })}
             />
             <SettingsModal 
                 isOpen={settingsModalOpen} 
@@ -2296,9 +2414,12 @@ const App: React.FC = () => {
                         <button 
                             onClick={() => setNetworkModalOpen(true)}
                             className={`p-1.5 rounded-full border transition-all shadow-lg flex items-center gap-2 px-3 ${
-                                remoteSync.status === 'connected' 
-                                    ? 'bg-emerald-600/90 text-white border-emerald-500 hover:bg-emerald-500' 
-                                    : 'bg-slate-800/80 text-indigo-400 border-slate-600 hover:border-indigo-500'
+                                masterAwaitingAuthorization
+                                    ? 'bg-orange-500 text-white border-orange-400 hover:bg-orange-400'
+                                        + (networkModalOpen ? '' : ' motion-safe:animate-[pulse_1s_ease-in-out_infinite]')
+                                    : remoteSync.status === 'connected'
+                                        ? 'bg-emerald-600/90 text-white border-emerald-500 hover:bg-emerald-500'
+                                        : 'bg-slate-800/80 text-indigo-400 border-slate-600 hover:border-indigo-500'
                             }`}
                         >
                             <Wifi className="w-4 h-4" />
@@ -2761,8 +2882,8 @@ const App: React.FC = () => {
       <RawEditorModal isOpen={rawEditorOpen} initialContent={playlistActions.generatePlaylistContent()} onSave={handleRawSaveRequest} onClose={() => setRawEditorOpen(false)} t={t} />
       <RawEditorModal isOpen={logViewerOpen} initialContent={logContent} onSave={() => {}} onClose={() => setLogViewerOpen(false)} t={t} readOnly={true} title="File log della playlist" /> 
       <NetworkModal 
-          isOpen={networkModalOpen} 
-          onClose={() => setNetworkModalOpen(false)} 
+          isOpen={networkModalOpen || padDownloadRequired}
+          onClose={() => { if (!padDownloadPending) setNetworkModalOpen(false); }}
           sync={remoteSync} 
           t={t} 
           clientPin={clientPin} 
@@ -2774,22 +2895,14 @@ const App: React.FC = () => {
           masterFilePath={remoteSyncPath} 
           onAssetsUpdated={handleReloadAssets} // UPDATED HANDLER
           // PASS DOWNLOAD STATE & HANDLERS
-          isDownloading={isDownloading}
+          isDownloading={isDownloading} padDownloadRequired={padDownloadRequired}
           downloadProgress={downloadProgress}
           downloadStatusText={downloadStatusText}
           errorDetails={errorDetails}
           showErrorDialog={showErrorDialog}
           onDownloadRequest={handleDownloadMedia}
+          onShowErrorDialog={() => setShowErrorDialog(true)}
           onCloseErrorDialog={() => setShowErrorDialog(false)}
-          onExecuteShowRequest={() => confirmSfxNavigation(() => {
-              remoteSync.broadcastCommand({ type: 'EXECUTE_SHOW' });
-              setAppMode('presentation');
-              setNetworkModalOpen(false);
-              setEditingSfxIndex(null);
-              setPlaybackSource('html5');
-              logEvent("LIVE_MODE_START", "Show Executed (from Master)", true, "[master]");
-              performStop('local');
-          })}
       /> 
       <RenameModal 
           isOpen={renameModal.isOpen}
@@ -2872,6 +2985,7 @@ const App: React.FC = () => {
           );
       })()}
 
+      {scriptOverlay}
       {shouldShowPad && isAndroid && (
           <SfxPad 
               sfxItems={playlistState.sfxItems}
@@ -2884,6 +2998,7 @@ const App: React.FC = () => {
               onClose={() => setIsSfxPadMode(false)}
               isAndroid={isAndroid}
               isPadForced={isPadForced}
+              onOpenScript={bothPadFunctions ? () => setPadView('script') : undefined}
               getSfxRemaining={readSfxRemaining}
               sfxDurations={remoteSync.role === 'slave' ? { ...sfxDurations, ...remoteSfxDurations } : sfxDurations}
           />

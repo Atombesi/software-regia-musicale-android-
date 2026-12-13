@@ -5,6 +5,14 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "com.attozero.regiamusiche"
+        def pdfPrototype = project.hasProperty('androidPdfPrototype')
+        if (pdfPrototype) {
+            applicationIdSuffix ".pdfprototype"
+        }
+        manifestPlaceholders = [
+            appLabel: pdfPrototype ? "Attozero PDF sperimentale" : "@string/app_name",
+            activityLabel: pdfPrototype ? "Attozero PDF sperimentale" : "@string/title_activity_main"
+        ]
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
