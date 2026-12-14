@@ -55,10 +55,19 @@ declare global {
       atzPathProbe: WindowsAtzProbe;
       getConfiguration: () => Promise<{
         columns: { minWidthScaletta: number; maxWidthScaletta: number; minWidthSfx: number; minWidthNote: number };
+        workspaces: string[];
         columnWidths?: import('./utils/windowsColumnWidths').ColumnWidths;
         script: import('./utils/pdfAnnotations').PdfScriptDefaults;
       }>;
       saveColumnWidths: (widths: import('./utils/windowsColumnWidths').ColumnWidths) => Promise<void>;
+      reloadConfiguration: () => Promise<{ columns: import('./utils/windowsColumnWidths').ColumnLimits; workspaces: string[] } | { error: string }>;
+      associateWorkspace: (path: string, workspace?: string) => Promise<void>;
+      applyWorkspace: (name: string, playlistSession?: number) => Promise<{
+        columns: import('./utils/windowsColumnWidths').ColumnWidths; notesPinned: boolean;
+        limits: import('./utils/windowsColumnWidths').ColumnLimits;
+      } | null>;
+      saveWorkspace: (name: string, columns: import('./utils/windowsColumnWidths').ColumnWidths, notesPinned: boolean)
+        => Promise<{ workspaces: string[] } | { canceled: true } | { error: string }>;
       openConfiguration: () => Promise<void>;
       showPdfScript: () => Promise<void>;
       newPdfPlaylist: () => Promise<number | null>;

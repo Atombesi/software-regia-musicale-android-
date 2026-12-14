@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { configurationPath, initialIni, loadConfiguration, openConfiguration, parseConfiguration } from '../electron/attozeroConfig.mjs';
+import { configurationPath, initialIni, loadConfiguration, openConfiguration, parseConfiguration, reloadConfiguration } from '../electron/attozeroConfig.mjs';
 import { resolvePdfScriptPreferences } from '../utils/pdfAnnotations.ts';
 
 test('configuration stays alongside the original Portable or installed executable, or in the development root', () => {
@@ -58,4 +58,24 @@ test('PDF preferences override defaults independently', () => {
         { mode: 'light', brightness: 55, gobboSpeed: 2 });
     assert.deepEqual(resolvePdfScriptPreferences({ brightness: 80 }, defaults),
         { mode: 'night', brightness: 80, gobboSpeed: 1.3 });
+});
+
+test('reload reads the same INI, validates edits and keeps the previous values if reading fails', async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'atz-config-reload-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const file = join(directory, 'Attozero.ini');
+    const { values: previous } = await loadConfiguration(file);
+    const edited = '[INTERFACCIA]\nMaxWidthScaletta=30\n[COPIONE]\nModalita=Light\nLuminosita=1000\nVelocitaGobbo=2.5';
+    await writeFile(file, edited);
+    const next = await reloadConfiguration(file, previous);
+    assert.equal(next.values.columns.maxWidthScaletta, 30);
+    assert.deepEqual(next.values.script, { mode: 'light', brightness: 55, gobboSpeed: 2.5 });
+    assert.equal(await readFile(file, 'utf8'), edited);
+    assert.equal(previous.columns.maxWidthScaletta, 50);
+    assert.equal(resolvePdfScriptPreferences({ mode: 'night', brightness: 72 }, next.values.script).brightness, 72);
+    await rm(file);
+    const failed = await reloadConfiguration(file, next.values);
+    assert.equal(failed.error.code, 'ENOENT');
+    assert.equal(failed.values, next.values);
+    await assert.rejects(readFile(file), { code: 'ENOENT' });
 });

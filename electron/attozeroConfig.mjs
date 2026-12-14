@@ -2,6 +2,7 @@ import path from 'node:path';
 import { constants } from 'node:fs';
 import { access, mkdtemp, readFile, rmdir, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
+import { parseWorkspaces } from './windowsWorkspaces.mjs';
 
 export const initialIni = `; Regia Musiche Attozero
 ; Configurazione generale
@@ -52,6 +53,7 @@ export function parseConfiguration(text) {
         columns = { minWidthScaletta: 20, maxWidthScaletta: 50, minWidthSfx: 40, minWidthNote: 15 };
     }
     return {
+        workspaces: parseWorkspaces(text),
         columns,
         script: {
             mode: values.get('copione.modalita')?.toLowerCase() === 'light' ? 'light' : 'night',
@@ -73,14 +75,26 @@ async function ensureConfiguration(file) {
     }
 }
 
+async function readConfiguration(file) {
+    return parseConfiguration(await readFile(file, 'utf8'));
+}
+
 export async function loadConfiguration(file) {
     try {
         const probe = await mkdtemp(path.join(path.dirname(file), '.attozero-write-'));
         await rmdir(probe);
         await ensureConfiguration(file);
-        return { values: parseConfiguration(await readFile(file, 'utf8')) };
+        return { values: await readConfiguration(file) };
     } catch (error) {
         return { values: parseConfiguration(initialIni), error };
+    }
+}
+
+export async function reloadConfiguration(file, previous) {
+    try {
+        return { values: await readConfiguration(file) };
+    } catch (error) {
+        return { values: previous, error };
     }
 }
 

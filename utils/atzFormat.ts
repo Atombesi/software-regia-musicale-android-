@@ -15,6 +15,7 @@ export interface ParsedAtz {
     songs: Song[];
     sfx: SfxItem[];
     script: AtzScript | null;
+    workspace?: string;
     sourceFormat?: 'csv';
 }
 
@@ -56,6 +57,7 @@ interface AtzDocument {
     tracks: AtzTrack[];
     sfx: (AtzSfx | null)[];
     script: AtzScript | null;
+    workspace?: string;
 }
 
 export function fileReference(path: string, android: boolean): AtzFile {
@@ -74,10 +76,11 @@ function mediaFields(item: Song | SfxItem, android: boolean): AtzAudio {
     };
 }
 
-export function serializeAtz(songs: Song[], sfx: SfxItem[], script: AtzScript | null, android: boolean): string {
+export function serializeAtz(songs: Song[], sfx: SfxItem[], script: AtzScript | null, android: boolean, workspace?: string): string {
     const document: AtzDocument = {
         format: 'ATZ',
         version: 1,
+        workspace,
         tracks: songs.map(song => song.type === 'separator'
             ? { type: 'separator', title: song.title }
             : { type: 'audio', title: song.title, ...mediaFields(song, android), note: song.note ?? '', artist: song.artist }),
@@ -182,7 +185,9 @@ function parseJson(content: string, id: string): ParsedAtz {
             color: item.color === undefined ? undefined : string(item.color, 'color')
         };
     });
-    return { songs, sfx, script: readScript(document.script) };
+    const workspace = document.workspace === undefined ? undefined : string(document.workspace, 'workspace');
+    if (workspace !== undefined && !workspace.trim()) invalid('workspace');
+    return { songs, sfx, script: readScript(document.script), ...(workspace !== undefined && { workspace }) };
 }
 
 function legacyNumber(value: string | undefined, fallback: number): number {

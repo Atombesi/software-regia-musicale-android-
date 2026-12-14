@@ -347,3 +347,34 @@ test('ATZ opening awaits the application handoff even if there is only an associ
     await open;
     assert.equal(completed, true);
 });
+
+test('Workspace association survives an Android open, Save and Save As without affecting media rebasing', async () => {
+    const shared = '/storage/emulated/0';
+    const current = { atzPath: shared + '/Show/Scaletta.ATZ', androidStorageRoot: shared };
+    const destination = { ...current, atzPath: shared + '/Altra/Copia.ATZ' };
+    const physical = shared + '/Show/Audio/Uno.wav';
+    const adapter = fake({ [physical]: 'verified' }, 'android');
+    const original = playlist([track(ref('Audio/Uno.wav'))], slots(), null);
+    const input = serializeAtz(original.songs, original.sfx, original.script, false, 'Teatro – Sera');
+    const parsed = parseAtz(input, true);
+    assert.equal(parsed.workspace, 'Teatro – Sera');
+    let loaded;
+    await beginAtzOpen(parsed, current, adapter, result => { loaded = result; }, () => assert.fail('Unexpected relink'));
+    assert.equal(loaded.workspace, 'Teatro – Sera');
+    const saved = await prepareAtzSave(loaded, current, current, adapter, true);
+    assert.equal(JSON.parse(saved.content).workspace, 'Teatro – Sera');
+    const copied = await prepareAtzSave(saved.snapshot, current, destination, adapter, true);
+    assert.equal(parseAtz(copied.content, true).workspace, 'Teatro – Sera');
+    assert.deepEqual(JSON.parse(copied.content).tracks[0].file, ref('Show/Audio/Uno.wav', 'android-storage-relative'));
+    const removed = await prepareAtzSave({ ...loaded, workspace: undefined }, current, current, adapter, true);
+    assert.equal(Object.hasOwn(JSON.parse(removed.content), 'workspace'), false);
+    assert.equal(parseAtz(legacyCsv, true).workspace, undefined);
+});
+
+test('workspace stays optional and validates its JSON type', () => {
+    const content = serializeAtz([], [], null, false);
+    assert.equal(Object.hasOwn(JSON.parse(content), 'workspace'), false);
+    for (const workspace of [null, 8, [], {}, '', '  ']) {
+        assert.throws(() => parseAtz(JSON.stringify({ ...JSON.parse(content), workspace }), false), /workspace/);
+    }
+});

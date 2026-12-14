@@ -4,11 +4,13 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { digest, pdfAnnotationStore } from './pdfAnnotationStore.mjs';
 
+import { fitWindowBounds } from './windowsWorkspaces.mjs';
+
 const channel = suffix => 'pdf-annotations:' + suffix;
 const positionValid = value => value && [value.left, value.top].every(n => Number.isFinite(n) && n >= 0);
 const viewerOrigin = 'atz-pdf://viewer/pdf-script.html';
 
-export function configurePdfAnnotations(getWindow, onManualOpen, switchingPlaylist, scriptDefaults) {
+export function configurePdfAnnotations(getWindow, onManualOpen, switchingPlaylist, getScriptDefaults, getWorkspaceBounds) {
     let current;
     let candidate;
     let last;
@@ -55,6 +57,7 @@ export function configurePdfAnnotations(getWindow, onManualOpen, switchingPlayli
         const document = candidate;
         if (!document || document.id !== id) throw Error('Selezione PDF superata.');
         if (!Number.isInteger(pages) || pages < 1 || pages > 1000000) throw Error('Numero di pagine non valido.');
+        const scriptDefaults = getScriptDefaults();
         document.store = pdfAnnotationStore(document.file, { sha256: document.sha256, pages }, { allowMissingDisplaySettings: !!scriptDefaults });
         const result = await document.store.load();
         if (result.status === 'recoverable') {
@@ -90,21 +93,25 @@ export function configurePdfAnnotations(getWindow, onManualOpen, switchingPlayli
         observedBounds = JSON.stringify(window.getNormalBounds());
     }
 
+    let restoringBounds = false;
+    function applyBounds(window, bounds, unmaximize = false) {
+        const next = fitWindowBounds(bounds, screen.getDisplayMatching(bounds).workArea, window.getMinimumSize());
+        observedBounds = JSON.stringify(next);
+        restoringBounds = true;
+        try {
+            if (unmaximize && window.isMaximized()) window.unmaximize();
+            window.setBounds(next);
+            rememberBounds(window);
+        } finally {
+            restoringBounds = false;
+        }
+    }
+
     ipcMain.handle(channel('restore-window'), (event, id) => {
         const window = trusted(event);
-        const bounds = getDocument(id).bounds;
-        if (!bounds) return;
-        const { workArea } = screen.getDisplayMatching(bounds);
-        const width = Math.min(bounds.width, workArea.width);
-        const height = Math.min(bounds.height, workArea.height);
-        const next = {
-            width, height,
-            x: Math.max(workArea.x, Math.min(bounds.x, workArea.x + workArea.width - width)),
-            y: Math.max(workArea.y, Math.min(bounds.y, workArea.y + workArea.height - height)),
-        };
-        observedBounds = JSON.stringify(next);
-        window.setBounds(next);
-        rememberBounds(window);
+        const document = getDocument(id);
+        const bounds = getWorkspaceBounds() ?? document.bounds;
+        if (bounds) applyBounds(window, bounds);
     });
     ipcMain.handle(channel('save'), async (event, id, data) => {
         const window = trusted(event);
@@ -119,6 +126,7 @@ export function configurePdfAnnotations(getWindow, onManualOpen, switchingPlayli
     });
 
     return {
+        applyBounds,
         reset(file) {
             current = undefined;
             candidate = undefined;
@@ -130,6 +138,7 @@ export function configurePdfAnnotations(getWindow, onManualOpen, switchingPlayli
             candidate = undefined;
             rememberBounds(window);
             const boundsChanged = () => {
+                if (restoringBounds) return;
                 const bounds = JSON.stringify(window.getNormalBounds());
                 if (bounds === observedBounds) return;
                 observedBounds = bounds;

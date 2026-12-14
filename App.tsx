@@ -54,6 +54,7 @@ import NetworkModal from './components/modals/NetworkModal';
 import { SfxPad } from './components/SfxPad';
 import ChatModal from './components/modals/ChatModal'; 
 import RenameModal from './components/modals/RenameModal';
+import WorkspaceAssociationModal from './components/modals/WorkspaceAssociationModal';
 import ScriptPanel from './components/ScriptPanel'; 
 import { ExternalLink } from 'lucide-react';
 import { APP_VERSION } from './version';
@@ -423,6 +424,8 @@ const App: React.FC = () => {
   //  NOTES PINNING LOGIC
   // ===========================================================================
   const [notesPinned, setNotesPinned] = useState(false);
+  const [workspaceNameOpen, setWorkspaceNameOpen] = useState(false);
+  const [workspaceAssociationOpen, setWorkspaceAssociationOpen] = useState(false);
 
   const playPhoneRing = () => {
      if (!enableBeep) return;
@@ -558,16 +561,48 @@ const App: React.FC = () => {
       }
   };
 
+  const enqueuePlaylistWrite = (operation: () => Promise<void>) => {
+      const write = playlistWriteQueue.current.then(operation);
+      playlistWriteQueue.current = write.catch(() => {});
+      return write;
+  };
+
+  const associatePlaylistWorkspace = (workspace?: string) => {
+      const electron = window.electronAPI;
+      if (!windowsPdfScript || !electron) return;
+      const revision = playlistActions.getLoadRevision();
+      void enqueuePlaylistWrite(async () => {
+          if (revision !== playlistActions.getLoadRevision()) return;
+          const { path } = playlistActions.getPlaylistSource();
+          if (path) await electron.associateWorkspace(windowsPlaylistPath(path), workspace);
+          if (revision !== playlistActions.getLoadRevision()) return;
+          playlistActions.setWorkspace(workspace);
+          setWorkspaceAssociationOpen(false);
+      }).catch(error => {
+          if (revision === playlistActions.getLoadRevision()) {
+              window.alert('Impossibile aggiornare il Workspace. ' + (error as Error).message);
+          }
+      });
+  };
+
   const writePlaylist = (fullPath: string, snapshot: AtzSaveSnapshot, directory?: Directory, legacySource?: string) => {
       const revision = playlistActions.getLoadRevision();
       const fileName = EstraiName(fullPath);
-      const write = playlistWriteQueue.current.then(async () => {
+      return enqueuePlaylistWrite(async () => {
           if (revision !== playlistActions.getLoadRevision()) throw new Error('La scaletta attiva \u00e8 cambiata.');
+          const source = playlistActions.getPlaylistSource();
           const [sourceContext, destinationContext] = await Promise.all([
-              getAtzLoadContext(isAndroid, playlistState.sourceFilePath ?? undefined, playlistState.sourceDirectory),
+              getAtzLoadContext(isAndroid, source.path ?? undefined, source.directory),
               getAtzLoadContext(isAndroid, fullPath, directory)
           ]);
-          const prepared = await prepareAtzSave(snapshot, sourceContext, destinationContext, getAtzLoadAdapter(isAndroid), isAndroid);
+          let workspace = playlistActions.getWorkspace();
+          if (source.path && /\.atz$/i.test(source.path) && await playlistDestinationExists(source.path, source.directory)) {
+              const sourceContent = isAndroid
+                  ? (await Filesystem.readFile({ ...androidPlaylistLocation(source.path, source.directory), encoding: Encoding.UTF8 })).data
+                  : await window.electronAPI?.readFile(windowsPlaylistPath(source.path));
+              if (typeof sourceContent === 'string') workspace = parseAtz(sourceContent, isAndroid).workspace;
+          }
+          const prepared = await prepareAtzSave({ ...snapshot, workspace }, sourceContext, destinationContext, getAtzLoadAdapter(isAndroid), isAndroid);
           const { content } = prepared;
           parseAtz(content, isAndroid);
           if (legacySource && legacySource !== fullPath && await playlistDestinationExists(fullPath, directory)) {
@@ -585,9 +620,8 @@ const App: React.FC = () => {
           }
           if (revision !== playlistActions.getLoadRevision()) return;
           playlistActions.setSourceFileName(fileName);
-          playlistActions.setSourceFilePath(fullPath);
-          playlistActions.setSourceDirectory(directory);
-          playlistActions.applySavedReferences(snapshot, prepared.snapshot, content);
+          playlistActions.setPlaylistSource(fullPath, directory);
+          playlistActions.applySavedReferences(snapshot, prepared.snapshot);
           AppGlobals.Fullname = fullPath;
           AppGlobals.Playlistpath = EstraiPath(fullPath);
           if (AppGlobals.Playlistpath && !AppGlobals.Playlistpath.endsWith('/')) AppGlobals.Playlistpath += '/';
@@ -595,8 +629,6 @@ const App: React.FC = () => {
           AppGlobals.PlaylistLog = AppGlobals.Playlistpath + 'Log_' + fileName;
           await addPlaylistToHistory(fileName, fullPath);
       });
-      playlistWriteQueue.current = write.catch(() => {});
-      return write;
   };
 
   const handleSaveScript = async (html: string, pos: {x: number, y: number}, size: {width: number, height: number}, isAutoSave: boolean = false) => {
@@ -1462,7 +1494,8 @@ const App: React.FC = () => {
              playlistState.sourceFilePath ?? undefined,
              playlistState.sourceDirectory,
              true,
-             playlistState.script
+             playlistState.script,
+             playlistState.workspace
          );
          // Keep app in presentation mode
          setAppMode('presentation');
@@ -1682,6 +1715,7 @@ const App: React.FC = () => {
       path?: string, 
       directory?: Directory, 
       script?: AtzScript | null,
+      workspace?: string,
       fromDisk: boolean = true
   ) => {
     if (windowsPdfScript && fromDisk && !await beginPdfPlaylistSession()) return false;
@@ -1711,7 +1745,7 @@ const App: React.FC = () => {
     }
     AppGlobals.PlaylistLog = AppGlobals.Playlistpath + "Log_" + AppGlobals.Playlistfilename;
     sfxPlayback.stopAll();
-    playlistActions.loadPlaylist(newSongs, newSfx, fileName, path, directory, fromDisk, script);
+    playlistActions.loadPlaylist(newSongs, newSfx, fileName, path, directory, fromDisk, script, workspace);
     const revision = playlistActions.getLoadRevision();
     if (remoteSync.role === 'master' && remoteSync.clientCount > 0) {
         remoteSync.sendPlaylist(remoteMedia(newSongs), remoteMedia(newSfx), path || undefined, remoteScriptPath(script));
@@ -1728,9 +1762,12 @@ const App: React.FC = () => {
         if (script && !scriptIsPdf && (fromDisk || scriptChanged)) {
             window.alert('Questa scaletta fa riferimento a un copione in un formato precedente. Su Windows puoi aprire un PDF dal comando Copione.');
         }
+        const session = pdfPlaylistSession.current;
+        if (fromDisk && workspace) await windowsColumns.applyWorkspace(workspace, session);
+        if (revision !== playlistActions.getLoadRevision() || session !== pdfPlaylistSession.current) return false;
         if (fromDisk && scriptIsPdf) {
             if (scriptResolution?.status === 'found' && scriptResolution.readability === 'verified') {
-                void window.electronAPI?.openAssociatedPdf(scriptResolution.physicalPath, pdfPlaylistSession.current).catch(error => {
+                void window.electronAPI?.openAssociatedPdf(scriptResolution.physicalPath, session).catch(error => {
                     console.error('Apertura copione associato:', error);
                     window.alert('Impossibile aprire il copione PDF associato alla scaletta.');
                 });
@@ -1777,7 +1814,7 @@ const App: React.FC = () => {
       setEditingSfxIndex(null);
       playlistActions.clearPlaylist();
       playlistActions.loadPlaylist([newSong], new Array(9).fill(undefined), undefined, undefined, undefined, false); // Manual load = Dirty
-      playlistActions.setSourceFilePath(null);
+      playlistActions.setPlaylistSource(null);
   };
 
   // --- NEW SEPARATOR HANDLER ---
@@ -2182,7 +2219,7 @@ const App: React.FC = () => {
           return;
       }
       await handlePlaylistLoaded(resolved.songs, resolved.sfx, playlistState.sourceFileName, path,
-          playlistState.sourceDirectory, resolved.script, false);
+          playlistState.sourceDirectory, resolved.script, playlistState.workspace, false);
       setRawEditorOpen(false);
   };
 
@@ -2201,7 +2238,7 @@ const App: React.FC = () => {
   const isNotesPinnedDesktop = (notesPinned || !!(loadedScriptHtml && loadedScriptHtml.trim())) && !isAndroid;
 
   const threeColumns = isPinnedDesktop || isNotesPinnedDesktop;
-  const windowsColumns = useWindowsColumns(windowsPdfScript, threeColumns);
+  const windowsColumns = useWindowsColumns(windowsPdfScript, threeColumns, notesPinned, setNotesPinned);
   const windowsGrid = threeColumns
       ? `${windowsColumns.left}% minmax(0, 1fr) ${windowsColumns.right}%`
       : `${windowsColumns.left}% minmax(0, 1fr)`;
@@ -2324,6 +2361,14 @@ const App: React.FC = () => {
               </div>
           )}
 
+          {windowsColumns.configurationNotice && (
+              <div role="status" className={`pointer-events-none fixed bottom-28 right-4 z-[105] max-w-sm rounded-lg border px-4 py-2 text-sm text-white shadow-lg ${
+                  windowsColumns.configurationNotice.error ? 'border-amber-500 bg-slate-900' : 'border-emerald-500 bg-slate-900'
+              }`}>
+                  {windowsColumns.configurationNotice.message}
+              </div>
+          )}
+
           <div className={`flex-1 min-h-0 overflow-hidden relative ${windowsPdfScript ? 'grid' : 'flex'}`}
               style={windowsPdfScript ? { gridTemplateColumns: windowsGrid } : undefined}
               onMouseMove={(e) => (!isPinnedDesktop && !isNotesPinnedDesktop) && isDragging.current && handleDragMove(e.nativeEvent)} onMouseUp={handleDragEnd}>
@@ -2350,6 +2395,15 @@ const App: React.FC = () => {
                     showWaveform={showWaveform}
                     onToggleWaveform={() => setShowWaveform(!showWaveform)}
                     onOpenRawEditor={handleOpenRawEditor}
+                    onReloadConfiguration={windowsPdfScript ? windowsColumns.reloadConfiguration : undefined}
+                    workspaceMenu={windowsPdfScript ? {
+                        names: windowsColumns.workspaces,
+                        active: windowsColumns.activeWorkspace,
+                        onApply: windowsColumns.applyWorkspace,
+                        onSave: windowsColumns.saveWorkspace,
+                        onSaveAs: () => setWorkspaceNameOpen(true),
+                        onAssociate: () => setWorkspaceAssociationOpen(true),
+                    } : undefined}
                     onOpenInfo={() => setInfoModalOpen(true)}
                     onRelink={(idx) => handleOpenPicker('relink', idx)} 
                     language={language}
@@ -2923,6 +2977,16 @@ const App: React.FC = () => {
           onShowErrorDialog={() => setShowErrorDialog(true)}
           onCloseErrorDialog={() => setShowErrorDialog(false)}
       /> 
+      {windowsPdfScript && workspaceAssociationOpen && (
+          <WorkspaceAssociationModal names={windowsColumns.workspaces} active={windowsColumns.activeWorkspace}
+              associated={playlistState.workspace} onClose={() => setWorkspaceAssociationOpen(false)}
+              onConfirm={associatePlaylistWorkspace} />
+      )}
+      {windowsPdfScript && workspaceNameOpen && (
+          <RenameModal isOpen initialValue="" title="Salva come nuovo Workspace" label="Nome Workspace"
+              placeholder="Nome del Workspace" onSave={windowsColumns.saveWorkspace}
+              onClose={() => setWorkspaceNameOpen(false)} t={t} />
+      )}
       <RenameModal 
           isOpen={renameModal.isOpen}
           initialValue={renameModal.name}

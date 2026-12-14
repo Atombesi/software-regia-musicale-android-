@@ -7,6 +7,7 @@ export interface AtzSaveSnapshot {
     songs: Song[];
     sfx: SfxItem[];
     script: AtzScript | null;
+    workspace?: string;
 }
 
 function parent(path: string | undefined, platform: AtzPathAdapter['platform']) {
@@ -28,7 +29,7 @@ export async function prepareAtzSave(
     snapshot: AtzSaveSnapshot, source: AtzResolutionContext, destination: AtzResolutionContext,
     adapter: AtzPathAdapter | undefined, android: boolean
 ) {
-    if (!adapter) return { snapshot, content: serializeAtz(snapshot.songs, snapshot.sfx, snapshot.script, android) };
+    if (!adapter) return { snapshot, content: serializeAtz(snapshot.songs, snapshot.sfx, snapshot.script, android, snapshot.workspace) };
     const { platform } = adapter;
     const sourceFolder = parent(source.atzPath, platform);
     const targetFolder = parent(destination.atzPath, platform);
@@ -74,7 +75,7 @@ export async function prepareAtzSave(
     const savedScript = script && projectedScript && {
         ...script, file: projectedScript.file, [ATZ_RESOLUTION]: projectedScript.result
     };
-    return { snapshot: { songs, sfx, script: savedScript }, content: serializeAtz(songs, sfx, savedScript, android) };
+    return { snapshot: { ...snapshot, songs, sfx, script: savedScript }, content: serializeAtz(songs, sfx, savedScript, android, snapshot.workspace) };
 }
 
 export function mergeSavedAtzMedia<T extends Song | SfxItem>(current: T[], before: T[], after: T[]): T[] {

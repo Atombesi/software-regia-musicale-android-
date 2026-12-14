@@ -1,12 +1,14 @@
-import { app, BrowserWindow, ipcMain, dialog } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, screen } from 'electron';
 import path from 'path';
 import fs from 'fs/promises';
 import { createReadStream, existsSync } from 'fs';
 import { constants } from 'fs'; 
 import { fileURLToPath, pathToFileURL } from 'url';
 import { dispatchWindowsAtzProbe } from './atzPathProbe.mjs';
-import { configurationPath, loadConfiguration, openConfiguration } from './attozeroConfig.mjs';
+import { configurationPath, loadConfiguration, openConfiguration, reloadConfiguration } from './attozeroConfig.mjs';
 import { readColumnWidths, saveColumnWidths } from './windowsColumnPreferences.mjs';
+import { fitWindowBounds, hasWorkspaceSection, parseWorkspaces, saveWorkspaceFile, serializeWorkspace, workspaceName } from './windowsWorkspaces.mjs';
+import { writeAtzWorkspace } from './atzWorkspaceAssociation.mjs';
 import { registerPdfScriptWindow } from './pdfScriptWindow.mjs';
 import { WebSocketServer } from 'ws';
 import http from 'http';
@@ -360,11 +362,71 @@ app.whenReady().then(async () => {
   const file = configurationPath({ packaged: app.isPackaged, appPath: app.getAppPath(),
     executable: process.execPath, portableDirectory: process.env.PORTABLE_EXECUTABLE_DIR });
   const configuration = isWindows ? await loadConfiguration(file) : undefined;
+  let activeConfiguration = configuration?.values;
+  let pdfWorkspace;
   if (configuration) {
     const columnPreferences = path.join(app.getPath('userData'), 'windows-column-widths.json');
     ipcMain.handle('attozero-config:get', event => {
       assertMainApp(event);
-      return { ...configuration.values, columnWidths: readColumnWidths(columnPreferences) };
+      return { ...activeConfiguration, workspaces: activeConfiguration.workspaces.map(({ name }) => name), columnWidths: readColumnWidths(columnPreferences) };
+    });
+    ipcMain.handle('attozero-config:reload', async event => {
+      assertMainApp(event);
+      const result = await reloadConfiguration(file, activeConfiguration);
+      if (result.error) {
+        return { error: 'Impossibile rileggere Attozero.ini. Configurazione precedente mantenuta (' + (result.error.code || result.error.message) + ').' };
+      }
+      activeConfiguration = result.values;
+      return { columns: activeConfiguration.columns, workspaces: activeConfiguration.workspaces.map(({ name }) => name) };
+    });
+    ipcMain.handle('windows-workspace:associate', async (event, filePath, workspace) => {
+      assertMainApp(event);
+      await writeAtzWorkspace(filePath, workspace);
+    });
+    ipcMain.handle('windows-workspace:apply', (event, name, playlistSession) => {
+      assertMainApp(event);
+      const workspace = activeConfiguration.workspaces.find(item => item.name === name);
+      const automatic = playlistSession !== undefined;
+      if (automatic && (!workspace || !pdfWorkspace?.isCurrentPlaylist(playlistSession))) return null;
+      if (!workspace) throw Error('Workspace non disponibile.');
+      const bounds = fitWindowBounds(workspace.mainWindow, screen.getDisplayMatching(workspace.mainWindow).workArea, mainWindow.getMinimumSize());
+      if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      mainWindow.setBounds(bounds);
+      if (workspace.mainWindowState === 'maximized') mainWindow.maximize();
+      if (workspace.mainWindowState === 'fullscreen') mainWindow.setFullScreen(true);
+      pdfWorkspace?.applyWorkspace(workspace.pdfWindow, workspace.pdfWindowState, automatic);
+      return { columns: workspace.columns, notesPinned: workspace.notesPinned, limits: activeConfiguration.columns };
+    });
+    let savingWorkspace = false;
+    ipcMain.handle('windows-workspace:save', async (event, requestedName, columns, notesPinned) => {
+      assertMainApp(event);
+      if (savingWorkspace) return { canceled: true };
+      savingWorkspace = true;
+      try {
+        const name = workspaceName(requestedName);
+        const original = await fs.readFile(file, 'utf8');
+        if (hasWorkspaceSection(original, name)) {
+          const answer = await dialog.showMessageBox(mainWindow, {
+            type: 'question', message: 'Sovrascrivere il Workspace ?' + name + '??',
+            buttons: ['Annulla', 'Sovrascrivi'], defaultId: 0, cancelId: 0,
+          });
+          if (answer.response !== 1) return { canceled: true };
+        }
+        const updated = serializeWorkspace(original, name, {
+          columns, notesPinned, mainWindow: mainWindow.getNormalBounds(), pdfWindow: pdfWorkspace?.captureBounds(),
+          mainWindowState: mainWindow.isFullScreen() ? 'fullscreen' : mainWindow.isMaximized() ? 'maximized' : 'normal',
+          pdfWindowState: pdfWorkspace?.captureState(),
+        });
+        await saveWorkspaceFile(file, original, updated);
+        const workspaces = parseWorkspaces(updated);
+        activeConfiguration = { ...activeConfiguration, workspaces };
+        return { workspaces: workspaces.map(item => item.name) };
+      } catch (error) {
+        return { error: error.message };
+      } finally {
+        savingWorkspace = false;
+      }
     });
     ipcMain.handle('windows-columns:save', (event, widths) => {
       assertMainApp(event);
@@ -562,7 +624,7 @@ app.whenReady().then(async () => {
   });
 
   createWindow();
-  registerPdfScriptWindow(windowsDistDirectory, mainWindow, configuration?.values.script);
+  pdfWorkspace = registerPdfScriptWindow(windowsDistDirectory, mainWindow, () => activeConfiguration?.script);
   if (configuration?.error) {
     void dialog.showMessageBox(mainWindow, {
       type: 'warning', message: 'Configurazione Attozero.ini non disponibile. Verranno usati i valori predefiniti.',

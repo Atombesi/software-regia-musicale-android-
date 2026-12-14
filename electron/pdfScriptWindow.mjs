@@ -1,12 +1,14 @@
-import { BrowserWindow, ipcMain, net, protocol, session } from 'electron';
+import { BrowserWindow, ipcMain, net, protocol, screen, session } from 'electron';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { configurePdfAnnotations } from './pdfAnnotationsBridge.mjs';
+import { fitWindowBounds } from './windowsWorkspaces.mjs';
 
 const scheme = 'atz-pdf';
 const viewerUrl = scheme + '://viewer/pdf-script.html';
+const minimumSize = [420, 300];
 
 if (process.platform === 'win32') {
     protocol.registerSchemesAsPrivileged([{
@@ -15,7 +17,7 @@ if (process.platform === 'win32') {
     }]);
 }
 
-export function registerPdfScriptWindow(distDirectory, mainWindow, scriptDefaults) {
+export function registerPdfScriptWindow(distDirectory, mainWindow, getScriptDefaults) {
     if (process.platform !== 'win32' || !existsSync(path.join(distDirectory, 'pdf-script.html'))) return;
 
     const viewerSession = session.fromPartition('atz-pdf-viewer');
@@ -46,14 +48,19 @@ export function registerPdfScriptWindow(distDirectory, mainWindow, scriptDefault
     let pdfWindow;
     let playlistSession = 0;
     let changingPlaylist = false;
+    let workspaceBounds;
+    let lastBounds;
+    let pendingRestore = false;
+    let workspaceVisibility;
     const annotations = configurePdfAnnotations(() => pdfWindow, file => {
         if (!mainWindow.isDestroyed()) mainWindow.webContents.send('pdf-script:opened', file, playlistSession);
-    }, () => changingPlaylist, scriptDefaults);
+    }, () => changingPlaylist, getScriptDefaults, () => workspaceBounds);
     let closingPdf = false;
     let allowPdfClose = false;
     let closingMain = false;
-    const isPaused = () => !!pdfWindow && !pdfWindow.isDestroyed()
-        && (pdfWindow.isMinimized() || !pdfWindow.isVisible());
+    const isPaused = () => workspaceVisibility !== 'closed'
+        && (workspaceVisibility === 'minimized' || (!!pdfWindow && !pdfWindow.isDestroyed()
+            && (pdfWindow.isMinimized() || !pdfWindow.isVisible())));
     const publishPaused = () => {
         if (!mainWindow.isDestroyed()) mainWindow.webContents.send('pdf-script:paused-changed', isPaused());
     };
@@ -67,6 +74,7 @@ export function registerPdfScriptWindow(distDirectory, mainWindow, scriptDefault
             if (!await annotations.close(window, playlistOwner)) return false;
             if (!window.isDestroyed()) {
                 const closed = new Promise(resolve => window.once('closed', resolve));
+                lastBounds = window.getNormalBounds();
                 allowPdfClose = true;
                 window.close();
                 await closed;
@@ -88,6 +96,7 @@ export function registerPdfScriptWindow(distDirectory, mainWindow, scriptDefault
     });
     const open = () => {
         if (changingPlaylist) return;
+        workspaceVisibility = undefined;
         if (pdfWindow && !pdfWindow.isDestroyed()) {
             if (pdfWindow.isMinimized()) pdfWindow.restore();
             if (!pdfWindow.isVisible()) pdfWindow.show();
@@ -100,8 +109,9 @@ export function registerPdfScriptWindow(distDirectory, mainWindow, scriptDefault
             modal: false,
             width: 900,
             height: 760,
-            minWidth: 420,
-            minHeight: 300,
+            ...(workspaceBounds && fitWindowBounds(workspaceBounds, screen.getDisplayMatching(workspaceBounds).workArea, minimumSize)),
+            minWidth: minimumSize[0],
+            minHeight: minimumSize[1],
             title: 'Copione PDF',
             autoHideMenuBar: true,
             webPreferences: {
@@ -124,7 +134,12 @@ export function registerPdfScriptWindow(distDirectory, mainWindow, scriptDefault
         pdfWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         pdfWindow.webContents.on('will-navigate', event => event.preventDefault());
         for (const event of ['show', 'hide', 'minimize', 'restore']) pdfWindow.on(event, publishPaused);
-        pdfWindow.on('closed', () => { pdfWindow = undefined; publishPaused(); });
+        pdfWindow.on('restore', () => {
+            if (!pendingRestore) return;
+            pendingRestore = false;
+            annotations.applyBounds(pdfWindow, workspaceBounds);
+        });
+        pdfWindow.on('closed', () => { pdfWindow = undefined; pendingRestore = false; workspaceVisibility = undefined; publishPaused(); });
         void pdfWindow.loadURL(viewerUrl).catch(error => console.error('Apertura visualizzatore PDF:', error));
     };
 
@@ -150,6 +165,8 @@ export function registerPdfScriptWindow(distDirectory, mainWindow, scriptDefault
         try {
             if (!await closePdf(mainWindow)) return null;
             annotations.reset();
+            workspaceVisibility = undefined;
+            publishPaused();
             return ++playlistSession;
         } finally {
             changingPlaylist = false;
@@ -163,7 +180,7 @@ export function registerPdfScriptWindow(distDirectory, mainWindow, scriptDefault
         }
         if (pdfWindow && !pdfWindow.isDestroyed()) return;
         annotations.reset(file);
-        open();
+        if (workspaceVisibility !== 'closed' && workspaceVisibility !== 'minimized') open();
     });
     ipcMain.handle('pdf-script:paused', event => {
         assertMainFrame(event);
@@ -176,6 +193,46 @@ export function registerPdfScriptWindow(distDirectory, mainWindow, scriptDefault
             || !frame || frame.parent || frame.url !== viewerUrl) {
             throw Error('Sospensione copione non autorizzata.');
         }
+        workspaceVisibility = undefined;
         window.hide();
     });
+    return {
+        captureBounds() {
+            if (pdfWindow && !pdfWindow.isDestroyed() && !pendingRestore) return pdfWindow.getNormalBounds();
+            if (workspaceBounds || lastBounds) return lastBounds ?? workspaceBounds;
+            const main = mainWindow.getNormalBounds();
+            return { x: Math.round(main.x + (main.width - 900) / 2), y: Math.round(main.y + (main.height - 760) / 2), width: 900, height: 760 };
+        },
+        captureState() {
+            if (workspaceVisibility === 'closed') return 'closed';
+            if (isPaused()) return 'minimized';
+            return pdfWindow && !pdfWindow.isDestroyed() ? 'visible' : 'closed';
+        },
+        isCurrentPlaylist(sessionId) {
+            return sessionId === playlistSession && !changingPlaylist;
+        },
+        applyWorkspace(bounds, visibility, automatic = false) {
+            workspaceBounds = bounds;
+            lastBounds = bounds;
+            const window = pdfWindow;
+            if (window && !window.isDestroyed()) {
+                if (window.isMinimized()) pendingRestore = true;
+                else annotations.applyBounds(window, bounds, true);
+            }
+            if (automatic) {
+                // Register the visibility before handing the associated document to the viewer.
+                workspaceVisibility = visibility === 'closed' || visibility === 'minimized' ? visibility : undefined;
+                publishPaused();
+                return;
+            }
+            if (visibility === 'visible') {
+                open();
+            } else if (visibility) {
+                // Keep a hidden viewer alive so reopening preserves the document and its reading position.
+                workspaceVisibility = visibility;
+                if (window && !window.isDestroyed()) window.hide();
+                publishPaused();
+            }
+        },
+    };
 }

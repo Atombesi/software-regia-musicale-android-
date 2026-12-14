@@ -17,9 +17,19 @@ export const usePlaylistManager = () => {
     
     // File metadata
     const [sourceFileName, setSourceFileName] = useState<string>("playlist.ATZ");
-    const [sourceFilePath, setSourceFilePath] = useState<string | null>(null);
-    const [sourceDirectory, setSourceDirectory] = useState<Directory | undefined>(undefined);
+    const [source, setSource] = useState<{ path: string | null; directory?: Directory }>({ path: null });
+    const sourceRef = useRef(source);
+    const setPlaylistSource = useCallback((path: string | null, directory?: Directory) => {
+        sourceRef.current = { path, directory };
+        setSource(sourceRef.current);
+    }, []);
     const [isPlaylistLoaded, setIsPlaylistLoaded] = useState(false);
+    const [workspace, setWorkspaceState] = useState<string>();
+    const workspaceRef = useRef<string>(undefined);
+    const setWorkspace = useCallback((name?: string) => {
+        workspaceRef.current = name;
+        setWorkspaceState(name);
+    }, []);
     const [script, setScript] = useState<AtzScript | null>(null);
     const loadRevision = useRef(0);
     const getLoadRevision = useCallback(() => loadRevision.current, []);
@@ -47,7 +57,8 @@ export const usePlaylistManager = () => {
         path?: string, 
         directory?: Directory,
         fromDisk: boolean = true, // If true, updates the saved snapshot (reset dirty state)
-        loadedScript?: AtzScript | null
+        loadedScript?: AtzScript | null,
+        loadedWorkspace?: string
     ) => {
         if (fromDisk) loadRevision.current += 1;
         setSongs(newSongs);
@@ -64,10 +75,10 @@ export const usePlaylistManager = () => {
         setPlayedSongIds(new Set());
         
         setSourceFileName(fileName || "playlist.ATZ");
-        setSourceFilePath(path || null);
-        setSourceDirectory(directory);
+        setPlaylistSource(path || null, directory);
         const nextScript = loadedScript ?? null;
         setScript(nextScript);
+        setWorkspace(loadedWorkspace);
         
         if (fromDisk) {
             setSavedContentSnapshot(serializeAtz(newSongs, slots, nextScript, isAndroidPlatform()));
@@ -75,21 +86,23 @@ export const usePlaylistManager = () => {
 
 
         setIsPlaylistLoaded(true);
-    }, []);
+    }, [setPlaylistSource, setWorkspace]);
 
     const markAsSaved = useCallback((content: string = currentContent) => {
-        setSavedContentSnapshot(content);
+        const { workspace: _workspace, ...playlist } = JSON.parse(content);
+        setSavedContentSnapshot(JSON.stringify(playlist, null, 2) + '\n');
     }, [currentContent]);
 
     const captureSaveSnapshot = (scriptOverride: AtzScript | null = script): AtzSaveSnapshot => ({
-        songs, sfx: sfxItems, script: scriptOverride
+        songs, sfx: sfxItems, script: scriptOverride, workspace
     });
 
-    const applySavedReferences = (before: AtzSaveSnapshot, saved: AtzSaveSnapshot, content: string) => {
+    const applySavedReferences = (before: AtzSaveSnapshot, saved: AtzSaveSnapshot) => {
         setSongs(current => mergeSavedAtzMedia(current, before.songs, saved.songs));
         setSfxItems(current => mergeSavedAtzMedia(current, before.sfx, saved.sfx));
         setScript(current => mergeSavedAtzScript(current, before.script, saved.script));
-        setSavedContentSnapshot(content);
+        setWorkspace(saved.workspace);
+        setSavedContentSnapshot(serializeAtz(saved.songs, saved.sfx, saved.script, isAndroidPlatform()));
     };
 
     const resetShow = useCallback(() => {
@@ -217,20 +230,20 @@ export const usePlaylistManager = () => {
 
     // --- FILE GENERATION ---
     const generatePlaylistContent = useCallback((scriptOverride: AtzScript | null = script) => {
-        return serializeAtz(songs, sfxItems, scriptOverride, isAndroidPlatform());
-    }, [songs, sfxItems, script]);
+        return serializeAtz(songs, sfxItems, scriptOverride, isAndroidPlatform(), workspace);
+    }, [songs, sfxItems, script, workspace]);
 
     const clearPlaylist = useCallback(() => {
         loadRevision.current += 1;
         setSongs([]);
         setSfxItems(new Array(ATZ_SLOT_COUNT).fill(undefined));
         setSourceFileName("playlist.ATZ");
-        setSourceFilePath(null);
-        setSourceDirectory(undefined);
+        setPlaylistSource(null);
         setSavedContentSnapshot(""); 
         setIsPlaylistLoaded(false);
         setScript(null);
-    }, []);
+        setWorkspace(undefined);
+    }, [setPlaylistSource, setWorkspace]);
 
     return {
         state: {
@@ -239,11 +252,12 @@ export const usePlaylistManager = () => {
             currentIndex,
             playedSongIds,
             sourceFileName,
-            sourceFilePath,
-            sourceDirectory,
+            sourceFilePath: source.path,
+            sourceDirectory: source.directory,
             isPlaylistLoaded,
             hasUnsavedChanges, // Expose dirty state
-            script
+            script,
+            workspace
         },
         actions: {
             loadPlaylist,
@@ -265,9 +279,11 @@ export const usePlaylistManager = () => {
             applySavedReferences,
             clearPlaylist,
             setSourceFileName, 
-            setSourceFilePath,
-            setSourceDirectory,
+            setPlaylistSource,
+            getPlaylistSource: () => sourceRef.current,
+            getWorkspace: () => workspaceRef.current,
             setScript,
+            setWorkspace,
             markAsSaved // Expose save action
         }
     };

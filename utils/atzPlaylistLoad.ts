@@ -96,7 +96,7 @@ export async function resolvePlaylistForLoad(
     const script: ResolvedAtzScript | null = parsed.script && {
         ...parsed.script, [ATZ_RESOLUTION]: await verify(parsed.script.file, { type: 'script' })
     };
-    return { songs, sfx, script, issues };
+    return { songs, sfx, script, issues, ...(parsed.workspace !== undefined && { workspace: parsed.workspace }) };
 }
 
 type ResolvedPlaylist = Awaited<ReturnType<typeof resolvePlaylistForLoad>>;

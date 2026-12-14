@@ -26,6 +26,15 @@ interface PlaylistViewProps {
   showWaveform: boolean;
   onToggleWaveform: () => void;
   onOpenRawEditor: () => void;
+  onReloadConfiguration?: () => void;
+  workspaceMenu?: {
+      names: string[];
+      active?: string;
+      onApply: (name: string) => void;
+      onSave: (name: string) => void;
+      onSaveAs: () => void;
+      onAssociate: () => void;
+  };
   onOpenInfo: () => void; 
   onRelink: (index: number) => void; 
   language?: Language;
@@ -197,6 +206,8 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
   showWaveform,
   onToggleWaveform,
   onOpenRawEditor,
+  onReloadConfiguration,
+  workspaceMenu,
   onOpenInfo,
   onRelink,
   language = 'it',
@@ -353,7 +364,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                                  {showOptionsMenu && (
                                      <>
                                          <div className="fixed inset-0 z-30" onClick={() => setShowOptionsMenu(false)}></div>
-                                         <div className="absolute top-full left-0 mt-2 w-48 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl z-40 overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-100">
+                                         <div className={`absolute top-full left-0 mt-2 w-48 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl z-40 flex flex-col animate-in fade-in zoom-in-95 duration-100 ${windowsDesktop ? 'max-h-[55vh] overflow-y-auto' : 'overflow-hidden'}`}>
                                             <button 
                                                 onClick={() => { onLoadNew(); setShowOptionsMenu(false); }}
                                                 className="px-4 py-3 flex items-center justify-between text-left hover:bg-slate-800 text-slate-300 hover:text-white border-b border-slate-800 text-xs font-bold uppercase transition-colors"
@@ -386,15 +397,53 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                                                 <span>Editor Testuale</span>
                                                 <FileSignature className="w-4 h-4 text-amber-400" />
                                             </button>
-                                            {windowsDesktop && window.electronAPI?.openConfiguration && (
-                                                <button type="button"
-                                                    onClick={() => {
-                                                        setShowOptionsMenu(false);
-                                                        void window.electronAPI?.openConfiguration().catch(error => console.error('Attozero.ini:', error));
-                                                    }}
-                                                    className="px-4 py-3 flex items-center justify-between text-left hover:bg-slate-800 text-slate-300 hover:text-white border-t border-slate-800 text-xs font-bold uppercase transition-colors">
-                                                    CONFIGURAZIONE
-                                                </button>
+                                            {windowsDesktop && window.electronAPI?.openConfiguration && onReloadConfiguration && (
+                                                <details className="border-t border-slate-800">
+                                                    <summary className="px-4 py-3 cursor-pointer hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-bold uppercase">
+                                                        Configurazione
+                                                    </summary>
+                                                    <button type="button" className="block w-full px-4 py-2 text-left text-xs text-slate-200 hover:bg-slate-800"
+                                                        onClick={() => {
+                                                            setShowOptionsMenu(false);
+                                                            void window.electronAPI?.openConfiguration().catch(error => console.error('Attozero.ini:', error));
+                                                        }}>
+                                                        Modifica configurazione (INI)
+                                                    </button>
+                                                    <button type="button" className="block w-full px-4 py-2 text-left text-xs text-slate-200 hover:bg-slate-800"
+                                                        onClick={() => {
+                                                            setShowOptionsMenu(false);
+                                                            onReloadConfiguration();
+                                                        }}>
+                                                        Ricarica configurazione (INI)
+                                                    </button>
+                                                </details>
+                                            )}
+                                            {workspaceMenu && (
+                                                <details className="border-t border-slate-800">
+                                                    <summary className="px-4 py-3 cursor-pointer hover:bg-slate-800 text-slate-300 hover:text-white text-xs font-bold uppercase">Workspace</summary>
+                                                    <details className="px-2">
+                                                        <summary className="px-2 py-2 cursor-pointer text-xs text-slate-200 hover:bg-slate-800">Salva / Associa</summary>
+                                                        <button type="button" disabled={!workspaceMenu.names.includes(workspaceMenu.active ?? '')}
+                                                            className="block w-full px-2 py-2 text-left text-xs text-slate-200 enabled:hover:bg-slate-800 disabled:opacity-40"
+                                                            onClick={() => {
+                                                                setShowOptionsMenu(false);
+                                                                if (workspaceMenu.active) workspaceMenu.onSave(workspaceMenu.active);
+                                                            }}>Salva Workspace corrente</button>
+                                                        <button type="button" className="block w-full px-2 py-2 text-left text-xs text-slate-200 hover:bg-slate-800"
+                                                            onClick={() => { setShowOptionsMenu(false); workspaceMenu.onSaveAs(); }}>Salva come nuovo Workspace</button>
+                                                        <button type="button" className="block w-full px-2 py-2 text-left text-xs text-slate-200 hover:bg-slate-800"
+                                                            onClick={() => { setShowOptionsMenu(false); workspaceMenu.onAssociate(); }}>Associa Workspace alla scaletta</button>
+                                                    </details>
+                                                    <hr className="my-1 border-slate-800" />
+                                                    {workspaceMenu.names.map(name => (
+                                                        <button key={name} type="button" aria-current={name === workspaceMenu.active ? 'true' : undefined}
+                                                            className="flex w-full items-center gap-2 px-4 py-2 text-left text-xs text-slate-200 hover:bg-slate-800"
+                                                            onClick={() => { setShowOptionsMenu(false); workspaceMenu.onApply(name); }}>
+                                                            <span className="min-w-0 flex-1 truncate" title={name}>{name}</span>
+                                                            {name === workspaceMenu.active && <Check className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />}
+                                                        </button>
+                                                    ))}
+                                                </details>
                                             )}
                                          </div>
                                      </>
@@ -454,7 +503,7 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                     </button>
                 )}
 
-                 {!readOnly && appMode === 'editing' && songs.length > 0 && (
+                 {!readOnly && appMode === 'editing' && (songs.length > 0 || (windowsDesktop && hasUnsavedChanges)) && (
                     <>
                         <button 
                             onClick={onSavePlaylist}
