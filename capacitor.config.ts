@@ -4,7 +4,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 const config: CapacitorConfig = {
   appId: 'com.attozero.regiamusiche',
   appName: 'Regia Musiche Attozero',
-  webDir: 'dist',
+  webDir: 'dist-android',
   backgroundColor: '#020617',
   // CONFIGURAZIONE CRITICA PER WEBSOCKET LOCALE
   server: {

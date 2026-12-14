@@ -11,11 +11,11 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs') // <--- PUNTA AL FILE .CJS
     },
     autoHideMenuBar: true,
-    icon: path.join(__dirname, '../dist/icon.png')
+    icon: path.join(__dirname, 'dist-windows/icon.png')
   });
 
   // Carica l'applicazione compilata
-  win.loadFile(path.join(__dirname, '../dist/index.html'));
+  win.loadFile(path.join(__dirname, 'dist-windows/index.html'));
   
   // Opzionale: apri strumenti di sviluppo
   // win.webContents.openDevTools();

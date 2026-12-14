@@ -8,7 +8,7 @@ const localPdfAssets: Plugin = {
   apply: 'build',
   async writeBundle({ dir }) {
     const packageRoot = resolve('node_modules/pdfjs-dist');
-    const outputRoot = resolve(dir ?? 'dist', 'pdf-assets');
+    const outputRoot = resolve(dir!, 'pdf-assets');
     await Promise.all(['cmaps', 'standard_fonts'].map(directory =>
       cp(resolve(packageRoot, directory), resolve(outputRoot, directory), { recursive: true })
     ));
@@ -20,7 +20,7 @@ const androidPdfEntry: Plugin = {
   name: 'android-pdf-entry',
   apply: 'build',
   async writeBundle({ dir }) {
-    const output = resolve(dir ?? 'dist');
+    const output = resolve(dir!);
     await rename(resolve(output, 'android-pdf.html'), resolve(output, 'index.html'));
   },
 };
@@ -32,7 +32,7 @@ export default defineConfig(({ mode }) => {
     plugins: androidPdfBuild ? [react(), localPdfAssets, androidPdfEntry] : [react(), localPdfAssets],
     base: './',
     build: {
-      outDir: 'dist',
+      outDir: windowsBuild ? 'dist-windows' : 'dist-android',
       emptyOutDir: true,
       ...(androidPdfBuild && { rollupOptions: { input: resolve('android-pdf.html') } }),
       ...(windowsBuild && {

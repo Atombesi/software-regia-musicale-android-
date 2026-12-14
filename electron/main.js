@@ -15,6 +15,8 @@ import { canReadPadScript, canReadPlaylistMedia, canSendRemoteCommand } from './
 // Ricostruzione di __dirname in ESM
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const windowsDistDirectory = path.join(__dirname, '../dist-windows');
+const windowsIndex = path.join(windowsDistDirectory, 'index.html');
 
 let mainWindow;
 
@@ -329,11 +331,11 @@ function createWindow() {
   });
 
   if (app.isPackaged) {
-    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+    mainWindow.loadFile(windowsIndex);
   } else {
     mainWindow.loadURL('http://localhost:5173').catch(() => {
         console.log('Localhost not found, loading file...');
-        mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+        mainWindow.loadFile(windowsIndex);
     });
   }
 }
@@ -345,7 +347,7 @@ app.whenReady().then(() => {
       throw new Error('Untrusted ATZ probe sender');
     }
     const senderUrl = new URL(event.senderFrame.url);
-    const packagedApp = pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
+    const packagedApp = pathToFileURL(windowsIndex).href;
     senderUrl.hash = '';
     if (senderUrl.href !== packagedApp && (app.isPackaged || senderUrl.href !== 'http://localhost:5173/')) {
       throw new Error('Untrusted ATZ probe origin');
@@ -527,7 +529,7 @@ app.whenReady().then(() => {
   });
 
   createWindow();
-  registerPdfScriptWindow(path.join(__dirname, '../dist'), mainWindow);
+  registerPdfScriptWindow(windowsDistDirectory, mainWindow);
 
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
