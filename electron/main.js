@@ -5,6 +5,8 @@ import { createReadStream, existsSync } from 'fs';
 import { constants } from 'fs'; 
 import { fileURLToPath, pathToFileURL } from 'url';
 import { dispatchWindowsAtzProbe } from './atzPathProbe.mjs';
+import { configurationPath, loadConfiguration, openConfiguration } from './attozeroConfig.mjs';
+import { readColumnWidths, saveColumnWidths } from './windowsColumnPreferences.mjs';
 import { registerPdfScriptWindow } from './pdfScriptWindow.mjs';
 import { WebSocketServer } from 'ws';
 import http from 'http';
@@ -340,8 +342,7 @@ function createWindow() {
   }
 }
 
-app.whenReady().then(() => {
-  ipcMain.handle('atz-path:probe', (event, operation, physicalPath) => {
+function assertMainApp(event) {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
         || !event.senderFrame || event.senderFrame !== mainWindow.webContents.mainFrame) {
       throw new Error('Untrusted ATZ probe sender');
@@ -352,6 +353,38 @@ app.whenReady().then(() => {
     if (senderUrl.href !== packagedApp && (app.isPackaged || senderUrl.href !== 'http://localhost:5173/')) {
       throw new Error('Untrusted ATZ probe origin');
     }
+}
+
+app.whenReady().then(async () => {
+  const isWindows = process.platform === 'win32';
+  const file = configurationPath({ packaged: app.isPackaged, appPath: app.getAppPath(),
+    executable: process.execPath, portableDirectory: process.env.PORTABLE_EXECUTABLE_DIR });
+  const configuration = isWindows ? await loadConfiguration(file) : undefined;
+  if (configuration) {
+    const columnPreferences = path.join(app.getPath('userData'), 'windows-column-widths.json');
+    ipcMain.handle('attozero-config:get', event => {
+      assertMainApp(event);
+      return { ...configuration.values, columnWidths: readColumnWidths(columnPreferences) };
+    });
+    ipcMain.handle('windows-columns:save', (event, widths) => {
+      assertMainApp(event);
+      saveColumnWidths(columnPreferences, widths);
+    });
+    ipcMain.handle('attozero-config:open', async event => {
+      assertMainApp(event);
+      try {
+        await openConfiguration(file);
+      } catch (error) {
+        await dialog.showMessageBox(mainWindow, {
+          type: 'error', message: 'Impossibile aprire Attozero.ini nel Blocco note.',
+          detail: file + '\n' + error.message,
+        });
+      }
+    });
+  }
+
+  ipcMain.handle('atz-path:probe', (event, operation, physicalPath) => {
+    assertMainApp(event);
     return dispatchWindowsAtzProbe(operation, physicalPath);
   });
 
@@ -529,7 +562,13 @@ app.whenReady().then(() => {
   });
 
   createWindow();
-  registerPdfScriptWindow(windowsDistDirectory, mainWindow);
+  registerPdfScriptWindow(windowsDistDirectory, mainWindow, configuration?.values.script);
+  if (configuration?.error) {
+    void dialog.showMessageBox(mainWindow, {
+      type: 'warning', message: 'Configurazione Attozero.ini non disponibile. Verranno usati i valori predefiniti.',
+      detail: file + '\n' + configuration.error.message,
+    });
+  }
 
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

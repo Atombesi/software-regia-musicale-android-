@@ -53,6 +53,13 @@ declare global {
   interface Window {
     electronAPI?: {
       atzPathProbe: WindowsAtzProbe;
+      getConfiguration: () => Promise<{
+        columns: { minWidthScaletta: number; maxWidthScaletta: number; minWidthSfx: number; minWidthNote: number };
+        columnWidths?: import('./utils/windowsColumnWidths').ColumnWidths;
+        script: import('./utils/pdfAnnotations').PdfScriptDefaults;
+      }>;
+      saveColumnWidths: (widths: import('./utils/windowsColumnWidths').ColumnWidths) => Promise<void>;
+      openConfiguration: () => Promise<void>;
       showPdfScript: () => Promise<void>;
       newPdfPlaylist: () => Promise<number | null>;
       openAssociatedPdf: (file: string, sessionId: number) => Promise<void>;

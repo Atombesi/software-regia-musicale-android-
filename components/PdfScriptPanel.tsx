@@ -5,9 +5,9 @@ import { EventBus, PDFViewer } from 'pdfjs-dist/legacy/web/pdf_viewer.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import 'pdfjs-dist/legacy/web/pdf_viewer.css';
 import './PdfScriptPanel.css';
-import type { OpenedPdf, PdfAnnotationData, PdfAnnotationPosition, PdfAnnotationSettings } from '../utils/pdfAnnotations';
+import { resolvePdfScriptPreferences, type OpenedPdf, type PdfAnnotationData, type PdfAnnotationPosition, type PdfAnnotationSettings } from '../utils/pdfAnnotations';
 import { usePdfGobbo } from './usePdfGobbo';
-import { defaultGobboSpeed, maxGobboSpeed, minGobboSpeed } from '../utils/pdfGobbo';
+import { maxGobboSpeed, minGobboSpeed } from '../utils/pdfGobbo';
 import PdfPageGrid from './PdfPageGrid';
 import PdfPostIts, { type PdfPostItControls } from './PdfPostIts';
 
@@ -329,9 +329,10 @@ export default function PdfScriptPanel() {
             openingSettings.current = settings;
             autoFit.current = settings?.fitWidth ?? true;
             setFitted(autoFit.current);
-            setDisplayMode(settings?.mode ?? 'light');
-            setBrightness(settings?.brightness ?? 55);
-            gobbo.updateSpeed(settings?.teleprompter?.speed ?? defaultGobboSpeed);
+            const preferences = resolvePdfScriptPreferences(settings, result.defaults);
+            setDisplayMode(preferences.mode);
+            setBrightness(preferences.brightness);
+            gobbo.updateSpeed(preferences.gobboSpeed);
             postIts.current?.reset(result.data);
             if (result.data) {
                 await bridge.restoreWindow(file.id).catch(error => console.error('Geometria copione PDF:', error));

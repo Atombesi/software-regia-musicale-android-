@@ -22,6 +22,7 @@ import {
     normalizePath,
     isAndroidPlatform
 } from './utils/platformUtils';
+import { useWindowsColumns } from './hooks/useWindowsColumns';
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { usePlaylistManager } from './hooks/usePlaylistManager';
 import { useShowLogger } from './hooks/useShowLogger'; 
@@ -2199,6 +2200,12 @@ const App: React.FC = () => {
   const isPinnedDesktop = chatPinned && !isAndroid;
   const isNotesPinnedDesktop = (notesPinned || !!(loadedScriptHtml && loadedScriptHtml.trim())) && !isAndroid;
 
+  const threeColumns = isPinnedDesktop || isNotesPinnedDesktop;
+  const windowsColumns = useWindowsColumns(windowsPdfScript, threeColumns);
+  const windowsGrid = threeColumns
+      ? `${windowsColumns.left}% minmax(0, 1fr) ${windowsColumns.right}%`
+      : `${windowsColumns.left}% minmax(0, 1fr)`;
+
   const scriptOverlay = isAndroid && AndroidPdfPanel && ((canUsePadScript && !padDownloadRequired) || canReadOfflineScript) && (
       <>
           {(showPadScript || activePadDocument) && (
@@ -2317,10 +2324,12 @@ const App: React.FC = () => {
               </div>
           )}
 
-          <div className="flex-1 flex min-h-0 overflow-hidden relative" onMouseMove={(e) => (!isPinnedDesktop && !isNotesPinnedDesktop) && isDragging.current && handleDragMove(e.nativeEvent)} onMouseUp={handleDragEnd}>
+          <div className={`flex-1 min-h-0 overflow-hidden relative ${windowsPdfScript ? 'grid' : 'flex'}`}
+              style={windowsPdfScript ? { gridTemplateColumns: windowsGrid } : undefined}
+              onMouseMove={(e) => (!isPinnedDesktop && !isNotesPinnedDesktop) && isDragging.current && handleDragMove(e.nativeEvent)} onMouseUp={handleDragEnd}>
               <div 
-                style={{ width: (isPinnedDesktop || isNotesPinnedDesktop) ? '30%' : (appMode === 'editing' ? `${leftPanelWidth}%` : '40%') }} 
-                className="flex flex-col border-r border-slate-800 relative z-10 bg-slate-900/50 min-w-[250px] transition-[width] duration-300 ease-in-out overflow-hidden"
+                style={windowsPdfScript ? undefined : { width: threeColumns ? '30%' : (appMode === 'editing' ? `${leftPanelWidth}%` : '40%') }}
+                className={`flex flex-col border-r border-slate-800 relative z-10 bg-slate-900/50 overflow-hidden ${windowsPdfScript ? 'min-w-0' : 'min-w-[250px] transition-[width] duration-300 ease-in-out'}`}
               >
                 <PlaylistView 
                     songs={playlistState.songs}
@@ -2395,7 +2404,17 @@ const App: React.FC = () => {
                 />
               </div>
 
-              {appMode === 'editing' && !isPinnedDesktop && !isNotesPinnedDesktop && (
+              {windowsPdfScript && (threeColumns ? (['left', 'right'] as const) : (['two'] as const)).map(divider => (
+                  <div key={divider} onPointerDown={event => windowsColumns.startDrag(event, divider)}
+                      role="separator" aria-orientation="vertical"
+                      aria-label={divider === 'right' ? 'Divisore note e chat' : 'Divisore scaletta'}
+                      className="absolute inset-y-0 w-4 -translate-x-1/2 z-20 cursor-col-resize hover:bg-emerald-500/20 active:bg-emerald-500/50 transition-colors flex items-center justify-center group touch-none"
+                      style={{ left: `${divider === 'right' ? 100 - windowsColumns.right : windowsColumns.left}%` }}>
+                      <div className="w-1 h-8 bg-slate-700 rounded-full group-hover:bg-emerald-400 group-active:bg-emerald-300"></div>
+                  </div>
+              ))}
+
+              {!windowsPdfScript && appMode === 'editing' && !threeColumns && (
                   <div
                       onMouseDown={handleDragStart}
                       onTouchStart={handleDragStart}
@@ -2797,7 +2816,7 @@ const App: React.FC = () => {
 
               {/* --- RIGHT COLUMN CONTAINER (CHAT & NOTES PINNED) --- */}
               {(isPinnedDesktop || isNotesPinnedDesktop) && (
-                  <div className="w-[25%] shrink-0 border-l border-slate-800 bg-slate-950 flex flex-col transition-all duration-300 ease-in-out">
+                  <div className={`border-l border-slate-800 bg-slate-950 flex flex-col ${windowsPdfScript ? 'min-w-0 overflow-hidden' : 'w-[25%] shrink-0 transition-all duration-300 ease-in-out'}`}>
                       {/* 1. NOTES PANEL (Top) */}
                       {isNotesPinnedDesktop && (
                           <div className={`flex-1 min-h-0 ${isPinnedDesktop ? 'border-b border-slate-800' : ''}`}>

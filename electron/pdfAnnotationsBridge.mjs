@@ -8,7 +8,7 @@ const channel = suffix => 'pdf-annotations:' + suffix;
 const positionValid = value => value && [value.left, value.top].every(n => Number.isFinite(n) && n >= 0);
 const viewerOrigin = 'atz-pdf://viewer/pdf-script.html';
 
-export function configurePdfAnnotations(getWindow, onManualOpen, switchingPlaylist) {
+export function configurePdfAnnotations(getWindow, onManualOpen, switchingPlaylist, scriptDefaults) {
     let current;
     let candidate;
     let last;
@@ -55,7 +55,7 @@ export function configurePdfAnnotations(getWindow, onManualOpen, switchingPlayli
         const document = candidate;
         if (!document || document.id !== id) throw Error('Selezione PDF superata.');
         if (!Number.isInteger(pages) || pages < 1 || pages > 1000000) throw Error('Numero di pagine non valido.');
-        document.store = pdfAnnotationStore(document.file, { sha256: document.sha256, pages });
+        document.store = pdfAnnotationStore(document.file, { sha256: document.sha256, pages }, { allowMissingDisplaySettings: !!scriptDefaults });
         const result = await document.store.load();
         if (result.status === 'recoverable') {
             const answer = await dialog.showMessageBox(window, {
@@ -63,12 +63,12 @@ export function configurePdfAnnotations(getWindow, onManualOpen, switchingPlayli
                 detail: 'Esiste un backup valido per questo PDF. Vuoi recuperarlo? Il JSON verra sostituito soltanto al prossimo salvataggio.',
                 buttons: ['Ignora', 'Recupera backup'], defaultId: 0, cancelId: 0,
             });
-            if (answer.response !== 1) return { status: 'corrupt' };
+            if (answer.response !== 1) return { status: 'corrupt', defaults: scriptDefaults };
             document.store.allowRecovery();
             result.status = 'recovered';
         }
         document.bounds = result.data?.settings.window;
-        return result;
+        return { ...result, defaults: scriptDefaults };
     });
 
     ipcMain.handle(channel('commit'), (event, id) => {

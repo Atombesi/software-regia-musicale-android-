@@ -15,7 +15,7 @@ if (process.platform === 'win32') {
     }]);
 }
 
-export function registerPdfScriptWindow(distDirectory, mainWindow) {
+export function registerPdfScriptWindow(distDirectory, mainWindow, scriptDefaults) {
     if (process.platform !== 'win32' || !existsSync(path.join(distDirectory, 'pdf-script.html'))) return;
 
     const viewerSession = session.fromPartition('atz-pdf-viewer');
@@ -48,7 +48,7 @@ export function registerPdfScriptWindow(distDirectory, mainWindow) {
     let changingPlaylist = false;
     const annotations = configurePdfAnnotations(() => pdfWindow, file => {
         if (!mainWindow.isDestroyed()) mainWindow.webContents.send('pdf-script:opened', file, playlistSession);
-    }, () => changingPlaylist);
+    }, () => changingPlaylist, scriptDefaults);
     let closingPdf = false;
     let allowPdfClose = false;
     let closingMain = false;
@@ -102,7 +102,7 @@ export function registerPdfScriptWindow(distDirectory, mainWindow) {
             height: 760,
             minWidth: 420,
             minHeight: 300,
-            title: 'Copione PDF (sperimentale)',
+            title: 'Copione PDF',
             autoHideMenuBar: true,
             webPreferences: {
                 session: viewerSession,

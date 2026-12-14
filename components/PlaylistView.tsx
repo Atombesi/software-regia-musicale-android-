@@ -386,6 +386,16 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                                                 <span>Editor Testuale</span>
                                                 <FileSignature className="w-4 h-4 text-amber-400" />
                                             </button>
+                                            {windowsDesktop && window.electronAPI?.openConfiguration && (
+                                                <button type="button"
+                                                    onClick={() => {
+                                                        setShowOptionsMenu(false);
+                                                        void window.electronAPI?.openConfiguration().catch(error => console.error('Attozero.ini:', error));
+                                                    }}
+                                                    className="px-4 py-3 flex items-center justify-between text-left hover:bg-slate-800 text-slate-300 hover:text-white border-t border-slate-800 text-xs font-bold uppercase transition-colors">
+                                                    CONFIGURAZIONE
+                                                </button>
+                                            )}
                                          </div>
                                      </>
                                  )}

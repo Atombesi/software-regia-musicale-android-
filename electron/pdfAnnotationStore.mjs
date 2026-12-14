@@ -13,7 +13,7 @@ async function hashFile(file) {
     return hash.digest('hex');
 }
 
-async function readSidecar(file) {
+async function readSidecar(file, allowMissingDisplaySettings) {
     let content;
     try {
         const info = await lstat(file);
@@ -24,13 +24,13 @@ async function readSidecar(file) {
         return { status: 'blocked' };
     }
     const revision = digest(content);
-    const parsed = parsePdfAnnotationSidecar(content.toString('utf8'));
+    const parsed = parsePdfAnnotationSidecar(content.toString('utf8'), allowMissingDisplaySettings);
     if (parsed.status === 'blocked') return parsed;
     if (parsed.status === 'corrupt') return { ...parsed, revision };
     return { ...parsed, revision, content };
 }
 
-export function pdfAnnotationStore(pdfPath, identity) {
+export function pdfAnnotationStore(pdfPath, identity, { allowMissingDisplaySettings = false } = {}) {
     const file = pdfPath + '.annotazioni.json';
     const backup = file + '.bak';
     let original;
@@ -39,12 +39,12 @@ export function pdfAnnotationStore(pdfPath, identity) {
     let queue = Promise.resolve();
 
     async function load() {
-        original = await readSidecar(file);
+        original = await readSidecar(file, allowMissingDisplaySettings);
         writable = original.status === 'missing' || (original.status === 'valid' && matches(original.data, identity));
         if (writable) return { status: original.status, data: original.data };
         if (original.status === 'valid') return { status: 'mismatch' };
         if (original.status === 'corrupt') {
-            const previous = await readSidecar(backup);
+            const previous = await readSidecar(backup, allowMissingDisplaySettings);
             if (previous.status === 'valid' && matches(previous.data, identity)) return { status: 'recoverable', data: previous.data };
         }
         return { status: original.status };
@@ -57,7 +57,7 @@ export function pdfAnnotationStore(pdfPath, identity) {
             postIts: data.postIts, highlights: data.highlights, settings: data.settings }, null, 2) + '\n');
         if (bytes.length > maxSidecarBytes) throw Error('Il file delle annotazioni supera il limite consentito.');
         if (await hashFile(pdfPath) !== identity.sha256) throw Error('Il PDF su disco e cambiato. JSON protetto.');
-        const current = await readSidecar(file);
+        const current = await readSidecar(file, allowMissingDisplaySettings);
         if (current.status !== original.status || current.revision !== original.revision) {
             throw Error('Il JSON su disco e cambiato. Nessuna sovrascrittura.');
         }

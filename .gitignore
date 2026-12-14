@@ -54,3 +54,5 @@ dist-ssr
 
 # Output compilazione Android
 /android/app/debug/
+
+/Attozero.ini

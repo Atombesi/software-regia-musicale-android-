@@ -24,6 +24,16 @@ export type PdfAnnotationData = {
     settings: PdfAnnotationSettings;
 };
 
+export type PdfScriptDefaults = { mode: 'light' | 'night'; brightness: number; gobboSpeed: number };
+
+export function resolvePdfScriptPreferences(settings?: Partial<PdfAnnotationSettings>, defaults?: PdfScriptDefaults): PdfScriptDefaults {
+    return {
+        mode: settings?.mode ?? defaults?.mode ?? 'light',
+        brightness: settings?.brightness ?? defaults?.brightness ?? 55,
+        gobboSpeed: settings?.teleprompter?.speed ?? defaults?.gobboSpeed ?? 1,
+    };
+}
+
 export type PdfAnnotationPosition = { left: number; top: number };
 export type OpenedPdf = { id: string; name: string; bytes: Uint8Array; position?: PdfAnnotationPosition };
 
@@ -33,7 +43,7 @@ declare global {
             open(file: File): Promise<OpenedPdf>;
             suspend(): Promise<void>;
             resume(): Promise<OpenedPdf | undefined>;
-            load(id: string, pages: number): Promise<{ status: string; data?: PdfAnnotationData }>;
+            load(id: string, pages: number): Promise<{ status: string; data?: PdfAnnotationData; defaults?: PdfScriptDefaults }>;
             commit(id: string): Promise<void>;
             discard(id: string): Promise<void>;
             save(id: string, data: PdfAnnotationData): Promise<void>;

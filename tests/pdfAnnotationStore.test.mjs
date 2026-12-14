@@ -115,3 +115,21 @@ test('shared reader accepts Windows sidecars and verifies byte hash and page cou
     assert.equal(parsePdfAnnotationSidecar(text.replace('"page": 2', '"page": 3')).status, 'corrupt');
     assert.equal(parsePdfAnnotationSidecar('{').status, 'corrupt');
 });
+
+test('Windows can load annotations with missing display preferences while strict clients retain validation', async t => {
+    const { path, store, sidecar } = await fixture(t);
+    await store.load();
+    await store.save(data);
+    const existing = JSON.parse(await readFile(sidecar, 'utf8'));
+    delete existing.settings.mode;
+    delete existing.settings.brightness;
+    await writeFile(sidecar, JSON.stringify(existing));
+    assert.equal((await pdfAnnotationStore(path, identity).load()).status, 'corrupt');
+    const windows = () => pdfAnnotationStore(path, identity, { allowMissingDisplaySettings: true });
+    const result = await windows().load();
+    assert.equal(result.status, 'valid');
+    assert.deepEqual(result.data.postIts, [note]);
+    existing.settings.brightness = -1;
+    await writeFile(sidecar, JSON.stringify(existing));
+    assert.equal((await windows().load()).status, 'corrupt');
+});

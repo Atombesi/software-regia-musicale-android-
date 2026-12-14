@@ -9,7 +9,7 @@ const rect = value => object(value) && Number.isInteger(value.x) && finite(value
     && Number.isInteger(value.width) && finite(value.width, 420, 20000)
     && Number.isInteger(value.height) && finite(value.height, 300, 20000);
 
-export function validPdfAnnotations(data, pages) {
+export function validPdfAnnotations(data, pages, allowMissingDisplaySettings = false) {
     if (!object(data) || !object(data.settings)) return false;
     const { postIts, highlights, settings } = data;
     const ids = new Set();
@@ -35,7 +35,8 @@ export function validPdfAnnotations(data, pages) {
         && Math.abs(stroke.start.x - stroke.end.x) >= 1 && color(stroke.color)
         && finite(stroke.thickness, 6, 28) && finite(stroke.opacity, 0, 1));
     return notesValid && strokesValid
-        && ['light', 'night'].includes(settings.mode) && finite(settings.brightness, 30, 100)
+        && ((allowMissingDisplaySettings && settings.mode === undefined) || ['light', 'night'].includes(settings.mode))
+        && ((allowMissingDisplaySettings && settings.brightness === undefined) || finite(settings.brightness, 30, 100))
         && finite(settings.zoom, 0.01, 100) && typeof settings.fitWidth === 'boolean'
         && rect(settings.window) && object(settings.palettes)
         && colors(settings.palettes.background, 4) && colors(settings.palettes.ink, 3) && colors(settings.palettes.highlight, 4)
@@ -47,14 +48,14 @@ export function validPdfAnnotations(data, pages) {
 export const maxSidecarBytes = 32 * 1024 * 1024;
 export const matches = (document, identity) => document.pdf.sha256 === identity.sha256 && document.pdf.pages === identity.pages;
 
-export function parsePdfAnnotationSidecar(text) {
+export function parsePdfAnnotationSidecar(text, allowMissingDisplaySettings = false) {
     try {
         const parsed = JSON.parse(text);
         if (parsed?.format === 'attozero-pdf-annotations' && parsed.version !== 1) return { status: 'blocked' };
         if (parsed?.format !== 'attozero-pdf-annotations' || !object(parsed.pdf)
             || typeof parsed.pdf.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(parsed.pdf.sha256)
             || !Number.isInteger(parsed.pdf.pages) || !finite(parsed.pdf.pages, 1, 1000000)
-            || !validPdfAnnotations(parsed, parsed.pdf.pages)) return { status: 'corrupt' };
+            || !validPdfAnnotations(parsed, parsed.pdf.pages, allowMissingDisplaySettings)) return { status: 'corrupt' };
         return { status: 'valid', data: parsed };
     } catch {
         return { status: 'corrupt' };
