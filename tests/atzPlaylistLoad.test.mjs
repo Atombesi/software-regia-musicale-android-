@@ -378,3 +378,33 @@ test('workspace stays optional and validates its JSON type', () => {
         assert.throws(() => parseAtz(JSON.stringify({ ...JSON.parse(content), workspace }), false), /workspace/);
     }
 });
+
+test('Android local open and save keep HTML and PDF references without probing the script', async () => {
+    const shared = '/storage/emulated/0';
+    const current = { atzPath: shared + '/Show/Scaletta.ATZ', androidStorageRoot: shared };
+    const destination = { ...current, atzPath: shared + '/Altra/Copia.ATZ' };
+    const music = shared + '/Show/Audio/Uno.wav';
+    const checked = [];
+    const base = fake({ [music]: 'verified' }, 'android');
+    const adapter = { ...base, inspectFile(path) { checked.push(path); return base.inspectFile(path); } };
+    const window = { x: 30, y: 40, width: 800, height: 640 };
+    for (const extension of ['html', 'pdf']) {
+        const name = 'Testi/Copione.' + extension;
+        const script = { file: ref(name), window };
+        const content = serializeAtz(playlist([track(ref('Audio/Uno.wav'))], slots(), null).songs, [], script, true, 'Teatro');
+        let loaded;
+        await beginAtzOpen(parseAtz(content, true), current, adapter,
+            result => { loaded = result; }, () => assert.fail('Unexpected relink'), { skipScript: true });
+        assert.deepEqual(loaded.script, script);
+        assert.equal(loaded.workspace, 'Teatro');
+        assert.equal(resolvedAtzFile(loaded.songs[0]).physicalPath, music);
+        const saved = await prepareAtzSave(loaded, current, current, adapter, true);
+        assert.deepEqual(parseAtz(saved.content, true).script, script);
+        const copied = await prepareAtzSave(saved.snapshot, current, destination, adapter, true);
+        const reopened = parseAtz(copied.content, true);
+        assert.deepEqual(reopened.script, { file: ref(shared + '/Show/' + name, 'absolute'), window });
+        assert.equal(reopened.workspace, 'Teatro');
+    }
+    assert.ok(checked.length > 0);
+    assert.ok(checked.every(path => path === music));
+});

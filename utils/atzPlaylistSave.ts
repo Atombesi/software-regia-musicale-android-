@@ -71,10 +71,18 @@ export async function prepareAtzSave(
     const sfx: SfxItem[] = [];
     for (const item of snapshot.sfx) sfx.push(item ? await media(item) : item);
     const script = snapshot.script;
-    const projectedScript = script && await project(script, script.file);
-    const savedScript = script && projectedScript && {
-        ...script, file: projectedScript.file, [ATZ_RESOLUTION]: projectedScript.result
-    };
+    let savedScript: ResolvedAtzScript | null = script;
+    if (script && !android) {
+        const projected = await project(script, script.file);
+        savedScript = { ...script, file: projected.file, [ATZ_RESOLUTION]: projected.result };
+    } else if (script && sourceFolder && targetFolder && sourceFolder !== targetFolder
+        && (script.file.kind === 'atz-relative' || script.file.kind === 'legacy')) {
+        // Keep the intended target on Save As without opening the script on Android.
+        const intended = atzReferencePath(script.file, source, platform);
+        if (intended && !readAtzAbsolutePath(script.file.path, platform)) {
+            savedScript = { ...script, file: represent(intended, targetFolder) };
+        }
+    }
     return { snapshot: { ...snapshot, songs, sfx, script: savedScript }, content: serializeAtz(songs, sfx, savedScript, android, snapshot.workspace) };
 }
 

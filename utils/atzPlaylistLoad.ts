@@ -51,7 +51,8 @@ export async function getAtzLoadContext(
 }
 
 export async function resolvePlaylistForLoad(
-    parsed: ParsedAtz, context: AtzResolutionContext, adapter?: AtzPathAdapter, move?: AtzManualRelocation
+    parsed: ParsedAtz, context: AtzResolutionContext, adapter?: AtzPathAdapter, move?: AtzManualRelocation,
+    { skipScript = false } = {}
 ) {
     const issues: AtzLoadIssue[] = [];
     const referenceOf = (item: Song | SfxItem) => mediaReference(item, adapter?.platform === 'android');
@@ -59,7 +60,7 @@ export async function resolvePlaylistForLoad(
         ? await planLegacyRelocation([
             ...parsed.songs.filter(item => item.type !== 'separator').map(referenceOf),
             ...parsed.sfx.filter(Boolean).map(referenceOf),
-            ...(parsed.script ? [parsed.script.file] : [])
+            ...(parsed.script && !skipScript ? [parsed.script.file] : [])
         ], context, adapter)
         : undefined;
     const verify = async (reference: AtzFile, target: AtzLoadTarget): Promise<AtzLoadResolution> => {
@@ -93,7 +94,7 @@ export async function resolvePlaylistForLoad(
     for (const [index, item] of parsed.sfx.entries()) {
         sfx.push(item ? await verifyMedia(item, { type: 'sfx', index }) : item);
     }
-    const script: ResolvedAtzScript | null = parsed.script && {
+    const script: ResolvedAtzScript | null = skipScript ? parsed.script : parsed.script && {
         ...parsed.script, [ATZ_RESOLUTION]: await verify(parsed.script.file, { type: 'script' })
     };
     return { songs, sfx, script, issues, ...(parsed.workspace !== undefined && { workspace: parsed.workspace }) };
@@ -105,20 +106,22 @@ export interface PendingAtzRelink {
     resolved: ResolvedPlaylist;
     displayName: string;
     scriptOnly: boolean;
+    skipScript?: boolean;
 }
 
 export async function beginAtzOpen(
     parsed: ParsedAtz, context: AtzResolutionContext, adapter: AtzPathAdapter | undefined,
-    finish: (resolved: ResolvedPlaylist) => void | Promise<void>, requestRelink: (pending: PendingAtzRelink) => void
+    finish: (resolved: ResolvedPlaylist) => void | Promise<void>, requestRelink: (pending: PendingAtzRelink) => void,
+    { skipScript = false } = {}
 ) {
-    const resolved = await resolvePlaylistForLoad(parsed, context, adapter);
+    const resolved = await resolvePlaylistForLoad(parsed, context, adapter, undefined, { skipScript });
     const first = resolved.songs.find(song => song.type !== 'separator');
     if (!first || first.url) {
         await finish(resolved);
         return;
     }
     const path = first.originalFileName || first.path || first.url;
-    requestRelink({ parsed, resolved, displayName: path.split(/[/\\]/).pop() || '', scriptOnly: false });
+    requestRelink({ parsed, resolved, displayName: path.split(/[/\\]/).pop() || '', scriptOnly: false, ...(skipScript && { skipScript }) });
 }
 
 export async function finishAtzRelink(
@@ -133,7 +136,7 @@ export async function finishAtzRelink(
     const tracks = pending.parsed.songs.filter(song => song.type !== 'separator');
     const media = tracks.length ? tracks : pending.parsed.sfx.filter(Boolean);
     const references = media.length ? media.map(item => mediaReference(item, adapter.platform === 'android'))
-        : pending.parsed.script ? [pending.parsed.script.file] : [];
+        : pending.parsed.script && !pending.skipScript ? [pending.parsed.script.file] : [];
     const moves = new Map<string, AtzManualRelocation>();
     if (selected.status === 'found' && selected.readability === 'verified') {
         for (const reference of references) {
@@ -142,7 +145,7 @@ export async function finishAtzRelink(
         }
     }
     const move = moves.size === 1 ? moves.values().next().value : undefined;
-    await finish(move ? await resolvePlaylistForLoad(pending.parsed, context, adapter, move) : pending.resolved);
+    await finish(move ? await resolvePlaylistForLoad(pending.parsed, context, adapter, move, { skipScript: pending.skipScript }) : pending.resolved);
 }
 
 export function resolvedAtzFile(item: Song | SfxItem | AtzScript | null | undefined) {

@@ -343,8 +343,8 @@ const PlaylistView: React.FC<PlaylistViewProps> = ({
                             }`}
                          >
                             {appMode === 'editing' ? <Edit3 className="w-4 h-4"/> : <MonitorPlay className="w-4 h-4"/>}
-                            <span className={`text-xs font-bold uppercase tracking-wider${windowsDesktop ? ' whitespace-nowrap' : ''}`}>
-                                {windowsDesktop ? `GOTO ${destinationLabel}` : modeLabel}
+                            <span className={`text-xs font-bold tracking-wider${isAndroid ? '' : ' uppercase'}${windowsDesktop ? ' whitespace-nowrap' : ''}`}>
+                                {windowsDesktop ? `GOTO ${destinationLabel}` : isAndroid ? (appMode === 'editing' ? 'Goto Live' : 'Goto Editing') : modeLabel}
                             </span>
                          </button>
                          

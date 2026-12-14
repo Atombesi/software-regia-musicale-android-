@@ -632,6 +632,7 @@ const App: React.FC = () => {
   };
 
   const handleSaveScript = async (html: string, pos: {x: number, y: number}, size: {width: number, height: number}, isAutoSave: boolean = false) => {
+      if (isAndroidPlatform()) return;
       const isRealWeb = Capacitor.getPlatform() === 'web' && !isElectron();
       const baseName = removeExtension(AppGlobals.Playlistfilename || "unnamed");
       const fileName = `${baseName}_copione.html`;
@@ -653,23 +654,7 @@ const App: React.FC = () => {
            // Web doesn't have a reliable full absolute path, we'll try to use previous path if applicable.
            fullPathForPlaylist = fileName;
       } else {
-           if (isAndroid) {
-               try {
-                   const dir = playlistState.sourceDirectory || Directory.ExternalStorage;
-                   const p = playlistState.sourceFilePath ? playlistState.sourceFilePath.substring(0, playlistState.sourceFilePath.lastIndexOf('/')) : '';
-                   const fullPath = p ? `${p}/${fileName}` : fileName;
-                   await Filesystem.writeFile({
-                       ...androidPlaylistLocation(fullPath, dir),
-                       data: html,
-                       encoding: Encoding.UTF8
-                   });
-                   if (!isAutoSave) setSaveSuccessModal({ isOpen: true, location: `Android: ${fullPath}`, fileName });
-                   fullPathForPlaylist = fullPath;
-               } catch(e:any) {
-                   if (!isAutoSave) alert("Errore salvataggio copione: " + e.message);
-                   return;
-               }
-           } else if (isElectron()) {
+           if (isElectron()) {
                try {
                    const electron = (window as any).electronAPI;
                    const dir = AppGlobals.Playlistpath || (await electron.getPath('downloads')).replace(/\\/g, '/');
@@ -686,13 +671,13 @@ const App: React.FC = () => {
 
       if (revision !== playlistActions.getLoadRevision()) return;
       const script: AtzScript = {
-          file: fileReference(fullPathForPlaylist, isAndroid),
+          file: fileReference(fullPathForPlaylist, false),
           window: { width: Math.round(size.width), height: Math.round(size.height), x: Math.round(pos.x), y: Math.round(pos.y) }
       };
       playlistActions.setScript(script);
 
       const source = playlistState.sourceFilePath;
-      if (source && (isAndroid || isElectron())) {
+      if (source && isElectron()) {
           try {
               await writePlaylist(atzCurrentSavePath(source), playlistActions.captureSaveSnapshot(script), playlistState.sourceDirectory, source);
           } catch (error) {
@@ -1060,23 +1045,20 @@ const App: React.FC = () => {
   );
   
   const [padView, setPadView] = useState<'sfx' | 'script'>('sfx');
-  const [offlineScriptOpen, setOfflineScriptOpen] = useState(false);
   const [padDocument, setPadDocument] = useState<{ key: string; document: LocalRemotePdf }>();
   const [completedPadDownloadKey, setCompletedPadDownloadKey] = useState<string>();
   const pdfDownload = useRef<AbortController>();
   const padPermission = isAndroid && remoteSync.role === 'slave' && isRemotePad(remoteSync.clientPermissionMode);
-  const canUsePadScript = padPermission && canReadPadScript(remoteSync.clientPermissionMode);
+  const canUsePadScript = padPermission && remoteSync.status === 'connected' && remoteSync.permissionConfirmed
+      && canReadPadScript(remoteSync.clientPermissionMode);
   const bothPadFunctions = canUsePadScript && remoteSync.clientPermissionMode === 'pad-both';
   const scriptOffer = canUsePadScript ? remoteSync.remoteScript : null;
   const padKey = padPermission && remoteSync.myClientId
       ? JSON.stringify([remoteSync.myClientId, remoteSync.clientPermissionMode, scriptOffer?.id]) : null;
   const padDownloadRequired = padPermission && (padKey === null || completedPadDownloadKey !== padKey);
   const padDownloadPending = padDownloadRequired || (padPermission && isDownloading);
-  const showConnectedScript = canUsePadScript && !padDownloadRequired && (!bothPadFunctions || padView === 'script');
-  const canReadOfflineScript = isAndroid && remoteSync.role === 'none' && remoteSync.status === 'disconnected'
-      && !!padDocument && padDocument.key === completedPadDownloadKey;
-  const showPadScript = showConnectedScript || (canReadOfflineScript && offlineScriptOpen);
-  const activePadDocument = (padKey === padDocument?.key || canReadOfflineScript) ? padDocument?.document : undefined;
+  const showPadScript = canUsePadScript && !padDownloadRequired && (!bothPadFunctions || padView === 'script');
+  const activePadDocument = canUsePadScript && padKey === padDocument?.key ? padDocument?.document : undefined;
 
   useLayoutEffect(() => {
       padDownloadGate.current = { key: padKey, waiting: padDownloadPending };
@@ -1084,12 +1066,9 @@ const App: React.FC = () => {
 
   useLayoutEffect(() => {
       pdfDownload.current?.abort();
+      setPadDocument(previous => canUsePadScript && previous?.key === padKey ? previous : undefined);
       if (remoteSync.role !== 'slave') return;
-      setPadDocument(previous => previous?.key === padKey ? previous : undefined);
-      if (!canUsePadScript) {
-          setPadView('sfx');
-          setOfflineScriptOpen(false);
-      }
+      if (!canUsePadScript) setPadView('sfx');
       if (padKey) {
           setDownloadStatusText('');
           setErrorDetails([]);
@@ -1098,9 +1077,6 @@ const App: React.FC = () => {
       }
   }, [remoteSync.role, canUsePadScript, padKey]);
 
-  useEffect(() => {
-      if (remoteSync.role === 'slave') setOfflineScriptOpen(showConnectedScript);
-  }, [showConnectedScript, remoteSync.role]);
 
 
   // --- ADDED: FORCE CLOSE CHAT IF DISCONNECTED ---
@@ -1751,6 +1727,7 @@ const App: React.FC = () => {
         remoteSync.sendPlaylist(remoteMedia(newSongs), remoteMedia(newSfx), path || undefined, remoteScriptPath(script));
     }
     checkLogFileExistence();
+    if (isAndroidPlatform()) return true;
 
     const scriptChanged = script?.file.path !== playlistState.script?.file.path
         || script?.file.kind !== playlistState.script?.file.kind;
@@ -1777,14 +1754,12 @@ const App: React.FC = () => {
         }
         return true;
     }
-    if (script && !(isAndroid && scriptIsPdf) && (!scriptResolution || scriptResolution.status === 'found') && (fromDisk || scriptChanged)) {
+    if (script && (!scriptResolution || scriptResolution.status === 'found') && (fromDisk || scriptChanged)) {
         const actualPath = scriptResolution?.status === 'found' ? scriptResolution.physicalPath : script.file.path;
         const sFileName = extractFileName(actualPath);
-        const readScript = isAndroid
-            ? Filesystem.readFile({ ...androidPlaylistLocation(actualPath, directory), encoding: Encoding.UTF8 }).then(({ data }) => data)
-            : scriptResolution && window.electronAPI
-                ? window.electronAPI.readFile(actualPath)
-                : readTextFile(actualPath, sFileName, directory);
+        const readScript = scriptResolution && window.electronAPI
+            ? window.electronAPI.readFile(actualPath)
+            : readTextFile(actualPath, sFileName, directory);
         readScript.then(html => {
             if (revision !== playlistActions.getLoadRevision()) return;
             if (typeof html !== 'string') throw new Error('Contenuto del copione non leggibile.');
@@ -2212,7 +2187,8 @@ const App: React.FC = () => {
       const path = playlistState.sourceFilePath ?? undefined;
       const revision = playlistActions.getLoadRevision();
       const resolved = await resolvePlaylistForLoad({ ...parsed, songs, sfx },
-          await getAtzLoadContext(isAndroid, path, playlistState.sourceDirectory), getAtzLoadAdapter(isAndroid));
+          await getAtzLoadContext(isAndroid, path, playlistState.sourceDirectory), getAtzLoadAdapter(isAndroid),
+          undefined, { skipScript: isAndroidPlatform() });
       if (revision !== playlistActions.getLoadRevision()) return;
       if (resolved.issues.length) {
           alert(resolved.issues.map(describeAtzLoadIssue).join('\n'));
@@ -2243,21 +2219,16 @@ const App: React.FC = () => {
       ? `${windowsColumns.left}% minmax(0, 1fr) ${windowsColumns.right}%`
       : `${windowsColumns.left}% minmax(0, 1fr)`;
 
-  const scriptOverlay = isAndroid && AndroidPdfPanel && ((canUsePadScript && !padDownloadRequired) || canReadOfflineScript) && (
+  const scriptOverlay = AndroidPdfPanel && canUsePadScript && !padDownloadRequired && (
       <>
           {(showPadScript || activePadDocument) && (
               <div className="fixed inset-0 z-[110] bg-slate-950" style={{ visibility: showPadScript ? 'visible' : 'hidden' }}
                   aria-hidden={!showPadScript}>
                   <Suspense fallback={<p className="p-3 text-white">Apertura copione…</p>}>
                       <AndroidPdfPanel remoteDocument={activePadDocument ?? null} active={showPadScript}
-                          onSwitchToSfx={bothPadFunctions ? () => setPadView('sfx') : undefined}
-                          onCloseOffline={canReadOfflineScript ? () => setOfflineScriptOpen(false) : undefined} />
+                          onSwitchToSfx={bothPadFunctions ? () => setPadView('sfx') : undefined} />
                   </Suspense>
               </div>
-          )}
-          {canReadOfflineScript && !showPadScript && (
-              <button type="button" className="fixed right-2 top-1 z-[111] rounded border border-slate-600 bg-slate-900 p-1.5 text-xs font-bold text-white"
-                  onClick={() => setOfflineScriptOpen(true)}>COPIONE</button>
           )}
       </>
   );
@@ -2445,7 +2416,7 @@ const App: React.FC = () => {
                     }}
                     isNotesPinned={notesPinned || !!(loadedScriptHtml && loadedScriptHtml.trim())}
                     hasScript={!!(loadedScriptHtml && loadedScriptHtml.trim())}
-                    onRequestOpenScript={() => {
+                    onRequestOpenScript={isAndroidPlatform() ? undefined : () => {
                         if (windowsPdfScript) {
                             showPdfScript();
                             return;
@@ -3049,7 +3020,7 @@ const App: React.FC = () => {
               </button>
           </div>
       )}
-      {!windowsPdfScript && scriptPanelOpen && (() => {
+      {!windowsPdfScript && !isAndroidPlatform() && scriptPanelOpen && (() => {
           const geometry = playlistState.script?.window;
 
           return (

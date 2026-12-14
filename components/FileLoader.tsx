@@ -414,7 +414,7 @@ const FileLoader: React.FC<FileLoaderProps> = ({
   const verifyAndLoad = async (parsed: ParsedAtz, fileName: string, path: string, directory: Directory) => {
       await beginAtzOpen(parsed, await getAtzLoadContext(isAndroid, path, directory), getAtzLoadAdapter(isAndroid),
           resolved => finishLoading(resolved.songs, resolved.sfx, fileName, path, directory, resolved.script, resolved.workspace),
-          request => setPendingRelink({ request, fileName, path, directory }));
+          request => setPendingRelink({ request, fileName, path, directory }), { skipScript: isAndroid });
   };
 
   const finishLoading = async (resolvedSongs: Song[], resolvedSfx: SfxItem[], fileName: string, path: string, directory: Directory, script?: AtzScript | null, workspace?: string) => {
